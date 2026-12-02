@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import ssl
 from typing import Any
@@ -75,14 +76,20 @@ class DatabaseManager:
             )
         logger.info("Database tables and columns verified/initialized.")
 
-    async def health_check(self) -> bool:
-        """Run a lightweight SELECT 1 query to confirm Supabase connectivity."""
+    async def health_check(self, timeout: float = 2.5) -> bool:
+        """Run a fast, timeout-bounded SELECT 1 query for UptimeRobot / Railway / Render health checks."""
         from sqlalchemy import text
 
-        try:
+        async def _ping() -> bool:
             async with self.session_factory() as session:
                 await session.execute(text("SELECT 1"))
             return True
+
+        try:
+            return await asyncio.wait_for(_ping(), timeout=timeout)
+        except asyncio.TimeoutError:
+            logger.warning("Database health check timed out after %.1fs.", timeout)
+            return False
         except Exception as exc:
             logger.error("Database health check failed: %s", exc)
             return False

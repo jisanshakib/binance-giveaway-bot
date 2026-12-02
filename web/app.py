@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
 from aiogram import Bot, Dispatcher
-from fastapi import FastAPI, Header, HTTPException, Query, Request, status
+from fastapi import FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
@@ -39,6 +40,15 @@ class AuthorizeWalletRequest(BaseModel):
     signature_type: Literal["personal_sign", "eip712"] = "personal_sign"
 
 
+@dataclass
+class RuntimeHealthState:
+    """Shared lightweight runtime health state updated by FastAPI lifespan & bot supervisor."""
+
+    bot_running: bool = False
+    run_mode: str = "webhook"
+    started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+
+
 def create_fastapi_app(
     *,
     settings: Settings,
@@ -48,9 +58,11 @@ def create_fastapi_app(
     cipher: SecretCipher,
     bot: Bot,
     dp: Dispatcher,
+    health_state: RuntimeHealthState | None = None,
     lifespan=None,
 ) -> FastAPI:
     """Build and configure the FastAPI application."""
+    runtime_health = health_state or RuntimeHealthState(bot_running=True, run_mode=settings.run_mode)
     app = FastAPI(
         title="Binance Web3 Giveaway Bot & Wallet Bridge",
         version="2.0.0",
@@ -113,33 +125,45 @@ def create_fastapi_app(
         return claims, ws
 
     # ------------------------------------------------------------------
-    # Health Check (Railway & Render keep-alive)
+    # Health Checks (UptimeRobot, Railway & Render — GET & HEAD, Fast & Non-Blocking)
     # ------------------------------------------------------------------
-    @app.get("/health")
-    async def health_check() -> JSONResponse:
-        db_ok = await db_manager.health_check()
-        http_code = status.HTTP_200_OK if db_ok else status.HTTP_503_SERVICE_UNAVAILABLE
+    @app.api_route("/health", methods=["GET", "HEAD"])
+    @app.api_route("/healthz", methods=["GET", "HEAD"])
+    async def health_check(request: Request) -> Response:
+        # Lightweight DB ping only (2.5s timeout); never blocks on slow external BSC RPC calls
+        db_connected = await db_manager.health_check(timeout=2.5)
+        bot_running = bool(runtime_health.bot_running)
+        is_healthy = db_connected and bot_running
+        http_code = status.HTTP_200_OK if is_healthy else status.HTTP_503_SERVICE_UNAVAILABLE
+
+        if request.method == "HEAD":
+            return Response(status_code=http_code, headers={"Cache-Control": "no-store"})
+
         return JSONResponse(
             status_code=http_code,
+            headers={"Cache-Control": "no-store"},
             content={
-                "status": "ok" if db_ok else "degraded",
-                "database": db_ok,
-                "run_mode": settings.run_mode,
-                "network": "BSC Mainnet",
-                "chain_id": settings.bsc_chain_id,
-                "usdt_contract": settings.usdt_contract_address,
+                "status": "ok" if is_healthy else "degraded",
+                "service": "binance-giveaway-bot",
+                "bot_running": bot_running,
+                "db_connected": db_connected,
+                "run_mode": runtime_health.run_mode,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             },
         )
 
-    @app.get("/")
-    async def root() -> JSONResponse:
+    @app.api_route("/", methods=["GET", "HEAD"])
+    async def root(request: Request) -> Response:
+        if request.method == "HEAD":
+            return Response(status_code=status.HTTP_200_OK)
         return JSONResponse(
+            status_code=status.HTTP_200_OK,
             content={
-                "service": "Multi-Admin Binance Web3 Giveaway Bot",
-                "status": "running",
+                "status": "ok",
+                "service": "binance-giveaway-bot",
+                "bot_running": bool(runtime_health.bot_running),
                 "health": "/health",
-            }
+            },
         )
 
     # ------------------------------------------------------------------

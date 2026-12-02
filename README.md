@@ -41,6 +41,7 @@ binance-giveaway-bot/
 ├── requirements.txt         # Python dependencies
 ├── Dockerfile               # Production container (Railway & Render compatible)
 ├── Procfile                 # Process declaration
+├── railway.json             # Railway Dockerfile build + /health check config
 ├── render.yaml              # Render Blueprint configuration
 ├── .env.example             # Environment variable template (safe placeholders only)
 ├── .gitignore               # Excludes .env, caches, venvs, and temp files
@@ -54,7 +55,7 @@ binance-giveaway-bot/
 ### 1. Drag & Drop Upload to GitHub
 1. Create a new **Private** (recommended) GitHub repository.
 2. Click **Add file -> Upload files** on GitHub.
-3. Select **only** the 4 folders (`bot/`, `web/`, `blockchain/`, `database/`) and the 9 root files (`main.py`, `config.py`, `requirements.txt`, `Dockerfile`, `Procfile`, `render.yaml`, `.env.example`, `.gitignore`, `README.md`) and drag them into GitHub.
+3. Select **only** the 4 folders (`bot/`, `web/`, `blockchain/`, `database/`) and the 10 root files (`main.py`, `config.py`, `requirements.txt`, `Dockerfile`, `Procfile`, `railway.json`, `render.yaml`, `.env.example`, `.gitignore`, `README.md`) and drag them into GitHub.
 4. Click **Commit changes**. Never upload a real `.env` file.
 
 ### 2. Initialize Supabase Database
@@ -84,5 +85,13 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
 ### 4. Deploy
-- **Railway:** Create a new project from your GitHub repo -> Railway auto-detects `Dockerfile`, binds `$PORT`, and monitors `/health`.
+- **Railway:** Create a new project from your GitHub repo -> Railway auto-detects `railway.json` & `Dockerfile`, binds `$PORT`, and monitors `/health`.
 - **Render:** Click **New -> Blueprint** and select your GitHub repo (`render.yaml` configures Docker, `$PORT`, and `/health`).
+
+### 5. UptimeRobot Keep-Alive Monitoring
+1. Copy your public Railway/Render URL (e.g., `https://<your-app>.up.railway.app`).
+2. In **UptimeRobot**, click **Add New Monitor** -> **HTTP(s)**:
+   - **Friendly Name:** `Binance Giveaway Bot Health`
+   - **URL (or IP):** `https://<your-app>.up.railway.app/health` *(supports both `GET` and `HEAD`; `/healthz` alias also supported)*
+   - **Monitoring Interval:** `5 minutes`
+3. Verify manually with `curl -i https://<your-app>.up.railway.app/health` or `curl -I https://<your-app>.up.railway.app/health`.
