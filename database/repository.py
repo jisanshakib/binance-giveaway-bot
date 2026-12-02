@@ -14,8 +14,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from database.models import Admin, Claim, Giveaway, GiveawayBan, WalletSession
 from blockchain.crypto import constant_time_equals, generate_public_code
+from database.models import Admin, Claim, Giveaway, GiveawayBan, WalletSession
+from utils.cache import BotCache
 
 logger = logging.getLogger(__name__)
 
@@ -62,8 +63,17 @@ class GiveawayAnalytics:
 class GiveawayRepository:
     """All transactional database operations for admins, sessions, giveaways, claims, and bans."""
 
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        cache: BotCache | None = None,
+    ) -> None:
         self._session_factory = session_factory
+        self._cache = cache or BotCache()
+
+    @property
+    def cache(self) -> BotCache:
+        return self._cache
 
     # ------------------------------------------------------------------
     # Admin & Owner Management
@@ -82,10 +92,8 @@ class GiveawayRepository:
                     admin.is_active = True
                     if norm_uname and admin.username != norm_uname:
                         admin.username = norm_uname
-                    return admin
-
-                # Check if pre-seeded by username
-                if norm_uname:
+                    owner_obj = admin
+                elif norm_uname:
                     res_u = await session.execute(
                         select(Admin).where(func.lower(Admin.username) == norm_uname)
                     )
@@ -94,21 +102,38 @@ class GiveawayRepository:
                         by_uname.telegram_user_id = owner_tg_id
                         by_uname.role = "OWNER"
                         by_uname.is_active = True
-                        return by_uname
-
-                admin = Admin(
-                    telegram_user_id=owner_tg_id,
-                    username=norm_uname,
-                    role="OWNER",
-                    is_active=True,
-                )
-                session.add(admin)
-                await session.flush()
-                return admin
+                        owner_obj = by_uname
+                    else:
+                        owner_obj = Admin(
+                            telegram_user_id=owner_tg_id,
+                            username=norm_uname,
+                            role="OWNER",
+                            is_active=True,
+                        )
+                        session.add(owner_obj)
+                        await session.flush()
+                else:
+                    owner_obj = Admin(
+                        telegram_user_id=owner_tg_id,
+                        username=norm_uname,
+                        role="OWNER",
+                        is_active=True,
+                    )
+                    session.add(owner_obj)
+                    await session.flush()
+        self._cache.invalidate_admins()
+        return owner_obj
 
     async def resolve_admin(self, telegram_user_id: int, username: str | None) -> Admin | None:
-        """Resolve an active Owner/Admin and auto-bind user_id when added via @username."""
+        """Resolve an active Owner/Admin (short-TTL cached) and auto-bind user_id when added via @username."""
+        cache_key = self._cache.admin_resolve_key(telegram_user_id, username)
+        cached = self._cache.get(cache_key)
+        if self._cache.is_hit(cached):
+            return cached
+
         norm_uname = username.lstrip("@").lower() if username else None
+        resolved: Admin | None = None
+        bound_or_updated = False
         async with self._session_factory() as session:
             async with session.begin():
                 # 1. Lookup by telegram_user_id
@@ -117,21 +142,19 @@ class GiveawayRepository:
                 )
                 admin = res.scalar_one_or_none()
                 if admin:
-                    if not admin.is_active:
-                        return None
-                    if norm_uname and admin.username != norm_uname:
-                        # Avoid unique collision if another inactive record held that username
-                        conflict = await session.execute(
-                            select(Admin).where(
-                                and_(func.lower(Admin.username) == norm_uname, Admin.id != admin.id)
+                    if admin.is_active:
+                        if norm_uname and admin.username != norm_uname:
+                            conflict = await session.execute(
+                                select(Admin).where(
+                                    and_(func.lower(Admin.username) == norm_uname, Admin.id != admin.id)
+                                )
                             )
-                        )
-                        if conflict.scalar_one_or_none() is None:
-                            admin.username = norm_uname
-                    return admin
-
-                # 2. Lookup by @username (auto-bind user_id on first interaction!)
-                if norm_uname:
+                            if conflict.scalar_one_or_none() is None:
+                                admin.username = norm_uname
+                                bound_or_updated = True
+                        resolved = admin
+                elif norm_uname:
+                    # 2. Lookup by @username (auto-bind user_id on first interaction!)
                     res_u = await session.execute(
                         select(Admin)
                         .where(
@@ -146,13 +169,18 @@ class GiveawayRepository:
                     if pending_admin and pending_admin.telegram_user_id is None:
                         pending_admin.telegram_user_id = telegram_user_id
                         pending_admin.username = norm_uname
+                        bound_or_updated = True
                         logger.info(
                             "Auto-bound admin @%s to telegram_user_id=%s",
                             norm_uname,
                             telegram_user_id,
                         )
-                        return pending_admin
-                return None
+                        resolved = pending_admin
+
+        if bound_or_updated:
+            self._cache.invalidate_admins()
+        self._cache.set(cache_key, resolved, self._cache.ADMIN_ROLE_TTL)
+        return resolved
 
     async def get_admin_by_id(self, admin_id: int) -> Admin | None:
         async with self._session_factory() as session:
@@ -168,6 +196,7 @@ class GiveawayRepository:
     async def add_admin_by_username(self, username: str, added_by_tg_id: int) -> tuple[Admin, bool]:
         """Add or reactivate an admin by @username. Returns (admin, created_or_reactivated)."""
         norm = username.lstrip("@").lower()
+        created = True
         async with self._session_factory() as session:
             async with session.begin():
                 res = await session.execute(
@@ -176,36 +205,49 @@ class GiveawayRepository:
                 existing = res.scalar_one_or_none()
                 if existing:
                     if existing.is_active:
-                        return existing, False
-                    existing.is_active = True
-                    existing.added_by = added_by_tg_id
-                    return existing, True
+                        admin_obj = existing
+                        created = False
+                    else:
+                        existing.is_active = True
+                        existing.added_by = added_by_tg_id
+                        admin_obj = existing
+                else:
+                    admin_obj = Admin(
+                        username=norm,
+                        role="ADMIN",
+                        is_active=True,
+                        added_by=added_by_tg_id,
+                    )
+                    session.add(admin_obj)
+                    await session.flush()
 
-                admin = Admin(
-                    username=norm,
-                    role="ADMIN",
-                    is_active=True,
-                    added_by=added_by_tg_id,
-                )
-                session.add(admin)
-                await session.flush()
-                return admin, True
+        if created:
+            self._cache.invalidate_admins()
+        return admin_obj, created
 
     async def remove_admin(self, target_admin_id: int) -> tuple[bool, str]:
         """Deactivate a non-owner admin."""
+        removed_ok = False
+        msg = "Admin not found."
         async with self._session_factory() as session:
             async with session.begin():
                 admin = await session.get(Admin, target_admin_id)
                 if not admin:
-                    return False, "Admin not found."
-                if admin.role == "OWNER":
-                    return False, "Cannot remove the Bot Owner."
-                admin.is_active = False
-                return True, f"Removed admin @{admin.username or admin.telegram_user_id}."
+                    removed_ok, msg = False, "Admin not found."
+                elif admin.role == "OWNER":
+                    removed_ok, msg = False, "Cannot remove the Bot Owner."
+                else:
+                    admin.is_active = False
+                    removed_ok, msg = True, f"Removed admin @{admin.username or admin.telegram_user_id}."
+        if removed_ok:
+            self._cache.invalidate_admins()
+        return removed_ok, msg
 
     async def remove_admin_by_username(self, username: str) -> tuple[bool, str]:
         """Deactivate a non-owner admin by @username."""
         norm = username.lstrip("@").lower()
+        removed_ok = False
+        msg = f"Active admin @{norm} not found."
         async with self._session_factory() as session:
             async with session.begin():
                 res = await session.execute(
@@ -213,20 +255,30 @@ class GiveawayRepository:
                 )
                 admin = res.scalar_one_or_none()
                 if not admin or not admin.is_active:
-                    return False, f"Active admin @{norm} not found."
-                if admin.role == "OWNER":
-                    return False, "Cannot remove the Bot Owner."
-                admin.is_active = False
-                return True, f"Removed admin @{norm}."
+                    removed_ok, msg = False, f"Active admin @{norm} not found."
+                elif admin.role == "OWNER":
+                    removed_ok, msg = False, "Cannot remove the Bot Owner."
+                else:
+                    admin.is_active = False
+                    removed_ok, msg = True, f"Removed admin @{norm}."
+        if removed_ok:
+            self._cache.invalidate_admins()
+        return removed_ok, msg
 
     async def list_active_admins(self) -> list[Admin]:
+        cache_key = self._cache.admin_list_key()
+        cached = self._cache.get(cache_key)
+        if self._cache.is_hit(cached):
+            return list(cached)
         async with self._session_factory() as session:
             res = await session.execute(
                 select(Admin)
                 .where(Admin.is_active.is_(True))
                 .order_by(Admin.role.desc(), Admin.created_at.asc())
             )
-            return list(res.scalars().all())
+            admins = list(res.scalars().all())
+        self._cache.set(cache_key, admins, self._cache.ADMIN_ROLE_TTL)
+        return list(admins)
 
     # ------------------------------------------------------------------
     # Binance Agent Wallet Connect Sessions (Single-Use + Replay Protected)
@@ -344,7 +396,8 @@ class GiveawayRepository:
                 ws.status = "COMPLETED"
                 ws.completed_at = now
                 await session.flush()
-                return admin, ws
+        self._cache.invalidate_admins()
+        return admin, ws
 
     async def bind_admin_baw_wallet(
         self,
@@ -367,7 +420,8 @@ class GiveawayRepository:
                 admin.encrypted_agent_key = encrypted_bundle
                 admin.wallet_connected_at = now
                 await session.flush()
-                return admin
+        self._cache.invalidate_admins()
+        return admin
 
     async def update_admin_encrypted_bundle(self, admin_id: int, encrypted_bundle: str) -> None:
         """Persist refreshed encrypted baw session tokens without interrupting active giveaways."""
@@ -376,6 +430,7 @@ class GiveawayRepository:
                 admin = await session.get(Admin, admin_id, with_for_update=True)
                 if admin and admin.is_wallet_connected:
                     admin.encrypted_agent_key = encrypted_bundle
+        self._cache.invalidate_admins()
 
     async def list_connected_baw_admins(self) -> list[Admin]:
         """Return all active admins connected via @binance/agentic-wallet (baw) for startup restoration."""
@@ -402,7 +457,8 @@ class GiveawayRepository:
                 admin.owner_wallet_address = None
                 admin.encrypted_agent_key = None
                 admin.wallet_connected_at = None
-                return admin
+        self._cache.invalidate_admins()
+        return admin
 
     # ------------------------------------------------------------------
     # Giveaway CRUD & Live Control
@@ -446,18 +502,40 @@ class GiveawayRepository:
                 )
                 session.add(gw)
                 await session.flush()
-                return gw
+        self._cache.invalidate_giveaway(
+            giveaway_id=gw.id,
+            public_code=gw.public_code,
+            creator_admin_id=creator_admin_id,
+        )
+        return gw
 
-    async def get_giveaway_by_id(self, giveaway_id: int) -> Giveaway | None:
+    async def get_giveaway_by_id(self, giveaway_id: int, *, use_cache: bool = True) -> Giveaway | None:
+        cache_key = self._cache.giveaway_id_key(giveaway_id)
+        if use_cache:
+            cached = self._cache.get(cache_key)
+            if self._cache.is_hit(cached):
+                return cached
         async with self._session_factory() as session:
-            return await session.get(Giveaway, giveaway_id)
+            gw = await session.get(Giveaway, giveaway_id)
+        if gw is not None:
+            self._cache.set(cache_key, gw, self._cache.GIVEAWAY_READ_TTL)
+        return gw
 
-    async def get_giveaway_by_code(self, public_code: str) -> Giveaway | None:
+    async def get_giveaway_by_code(self, public_code: str, *, use_cache: bool = True) -> Giveaway | None:
+        cache_key = self._cache.giveaway_code_key(public_code)
+        if use_cache:
+            cached = self._cache.get(cache_key)
+            if self._cache.is_hit(cached):
+                return cached
         async with self._session_factory() as session:
             res = await session.execute(
                 select(Giveaway).where(Giveaway.public_code == public_code)
             )
-            return res.scalar_one_or_none()
+            gw = res.scalar_one_or_none()
+        if gw is not None:
+            self._cache.set(cache_key, gw, self._cache.GIVEAWAY_READ_TTL)
+            self._cache.set(self._cache.giveaway_id_key(gw.id), gw, self._cache.GIVEAWAY_READ_TTL)
+        return gw
 
     async def list_admin_giveaways(
         self,
@@ -465,16 +543,34 @@ class GiveawayRepository:
         *,
         include_finished: bool = False,
         limit: int = 25,
+        use_cache: bool = True,
     ) -> list[Giveaway]:
+        cache_key = self._cache.giveaway_list_key(admin_id, include_finished, limit)
+        if use_cache:
+            cached = self._cache.get(cache_key)
+            if self._cache.is_hit(cached):
+                return list(cached)
         async with self._session_factory() as session:
             stmt = select(Giveaway).where(Giveaway.creator_admin_id == admin_id)
             if not include_finished:
                 stmt = stmt.where(Giveaway.status.in_(["ACTIVE", "PAUSED"]))
             stmt = stmt.order_by(Giveaway.created_at.desc()).limit(limit)
             res = await session.execute(stmt)
-            return list(res.scalars().all())
+            rows = list(res.scalars().all())
+        self._cache.set(cache_key, rows, self._cache.GIVEAWAY_READ_TTL)
+        return list(rows)
 
-    async def get_giveaway_analytics(self, giveaway_id: int) -> GiveawayAnalytics | None:
+    async def get_giveaway_analytics(
+        self,
+        giveaway_id: int,
+        *,
+        use_cache: bool = True,
+    ) -> GiveawayAnalytics | None:
+        cache_key = self._cache.giveaway_analytics_key(giveaway_id)
+        if use_cache:
+            cached = self._cache.get(cache_key)
+            if self._cache.is_hit(cached):
+                return cached
         async with self._session_factory() as session:
             gw = await session.get(Giveaway, giveaway_id)
             if not gw:
@@ -519,13 +615,15 @@ class GiveawayRepository:
                     else:
                         pending_usernames.append(norm)
 
-            return GiveawayAnalytics(
+            analytics = GiveawayAnalytics(
                 giveaway=gw,
                 paid_claims=paid_claims,
                 processing_count=processing_count,
                 claimed_usernames=claimed_usernames,
                 pending_usernames=pending_usernames,
             )
+        self._cache.set(cache_key, analytics, self._cache.GIVEAWAY_ANALYTICS_TTL)
+        return analytics
 
     async def toggle_giveaway_pause(self, giveaway_id: int, admin_id: int) -> Giveaway | None:
         """Toggle ACTIVE <-> PAUSED for the giveaway's creator."""
@@ -540,7 +638,12 @@ class GiveawayRepository:
                 if not gw or gw.status not in ("ACTIVE", "PAUSED"):
                     return None
                 gw.status = "PAUSED" if gw.status == "ACTIVE" else "ACTIVE"
-                return gw
+        self._cache.invalidate_giveaway(
+            giveaway_id=gw.id,
+            public_code=gw.public_code,
+            creator_admin_id=admin_id,
+        )
+        return gw
 
     async def add_fcfs_slots(self, giveaway_id: int, admin_id: int, extra_slots: int) -> Giveaway | None:
         """Atomically increase total_slots on an ACTIVE/PAUSED FCFS giveaway."""
@@ -557,7 +660,12 @@ class GiveawayRepository:
                 if not gw or gw.mode != "FCFS" or gw.status not in ("ACTIVE", "PAUSED"):
                     return None
                 gw.total_slots += extra_slots
-                return gw
+        self._cache.invalidate_giveaway(
+            giveaway_id=gw.id,
+            public_code=gw.public_code,
+            creator_admin_id=admin_id,
+        )
+        return gw
 
     async def add_priority_usernames(
         self,
@@ -590,7 +698,13 @@ class GiveawayRepository:
                 if added:
                     gw.priority_usernames = existing_list
                     gw.total_slots += len(added)
-                return gw, added
+        if added:
+            self._cache.invalidate_giveaway(
+                giveaway_id=gw.id,
+                public_code=gw.public_code,
+                creator_admin_id=admin_id,
+            )
+        return gw, added
 
     async def delete_giveaway(
         self,
@@ -619,7 +733,12 @@ class GiveawayRepository:
                     .order_by(Claim.paid_at.asc(), Claim.id.asc())
                 )
                 paid_claims = list(res_claims.scalars().all())
-                return gw, paid_claims
+        self._cache.invalidate_giveaway(
+            giveaway_id=gw.id,
+            public_code=gw.public_code,
+            creator_admin_id=admin_id,
+        )
+        return gw, paid_claims
 
     # ------------------------------------------------------------------
     # High-Security Claim Engine (SELECT ... FOR UPDATE + Anti-Fraud Bans)
@@ -880,12 +999,17 @@ class GiveawayRepository:
                         message="A duplicate claim or wallet conflict was detected. Please try again.",
                     )
 
-                return ClaimReserveResult(
-                    status=ClaimReserveStatus.RESERVED,
-                    giveaway=gw,
-                    claim=claim,
-                    creator_admin=creator_admin,
-                )
+        self._cache.invalidate_giveaway(
+            giveaway_id=gw.id,
+            public_code=gw.public_code,
+            creator_admin_id=gw.creator_admin_id,
+        )
+        return ClaimReserveResult(
+            status=ClaimReserveStatus.RESERVED,
+            giveaway=gw,
+            claim=claim,
+            creator_admin=creator_admin,
+        )
 
     async def finalize_claim_paid(self, claim_id: int, tx_hash: str) -> ClaimFinalizeResult:
         """Mark a claim PAID and atomically auto-complete the giveaway if 100% finished."""
@@ -932,12 +1056,17 @@ class GiveawayRepository:
                     )
                     all_paid_claims = list(res_all.scalars().all())
 
-                return ClaimFinalizeResult(
-                    claim=claim,
-                    giveaway=gw,
-                    just_completed=just_completed,
-                    all_paid_claims=all_paid_claims,
-                )
+        self._cache.invalidate_giveaway(
+            giveaway_id=gw.id,
+            public_code=gw.public_code,
+            creator_admin_id=gw.creator_admin_id,
+        )
+        return ClaimFinalizeResult(
+            claim=claim,
+            giveaway=gw,
+            just_completed=just_completed,
+            all_paid_claims=all_paid_claims,
+        )
 
     async def rollback_failed_claim(
         self,
@@ -947,6 +1076,7 @@ class GiveawayRepository:
         allow_reverted_rollback: bool = False,
     ) -> None:
         """Release a reserved slot if payout failed pre-broadcast OR reverted on-chain (receipt status=0)."""
+        gw_to_invalidate: Giveaway | None = None
         async with self._session_factory() as session:
             async with session.begin():
                 claim = await session.get(Claim, claim_id, with_for_update=True)
@@ -961,6 +1091,7 @@ class GiveawayRepository:
                 gw = res_gw.scalar_one_or_none()
                 if gw and gw.claimed_slots > 0:
                     gw.claimed_slots -= 1
+                gw_to_invalidate = gw
 
                 await session.delete(claim)
                 logger.error(
@@ -970,3 +1101,9 @@ class GiveawayRepository:
                     allow_reverted_rollback,
                     error_message,
                 )
+        if gw_to_invalidate is not None:
+            self._cache.invalidate_giveaway(
+                giveaway_id=gw_to_invalidate.id,
+                public_code=gw_to_invalidate.public_code,
+                creator_admin_id=gw_to_invalidate.creator_admin_id,
+            )

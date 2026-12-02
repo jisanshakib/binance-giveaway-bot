@@ -21,6 +21,7 @@ from bot.instance import create_bot_and_dispatcher
 from config import Settings, get_settings
 from database.repository import GiveawayRepository
 from database.session import DatabaseManager
+from utils.cache import BotCache
 from web.app import RuntimeHealthState, create_fastapi_app
 
 
@@ -102,8 +103,9 @@ def build_application(settings: Settings | None = None) -> FastAPI:
     logger = logging.getLogger("main")
 
     cipher = SecretCipher(cfg.master_encryption_key)
+    bot_cache = BotCache()
     db_manager = DatabaseManager(cfg)
-    repo = GiveawayRepository(db_manager.session_factory)
+    repo = GiveawayRepository(db_manager.session_factory, cache=bot_cache)
     baw_service = BawWalletService(
         baw_bin_path=cfg.baw_bin_path,
         session_root=cfg.baw_session_root,
@@ -116,6 +118,7 @@ def build_application(settings: Settings | None = None) -> FastAPI:
         bsc_service=bsc_service,
         baw_service=baw_service,
         cipher=cipher,
+        cache=bot_cache,
     )
     health_state = RuntimeHealthState(
         bot_running=False,

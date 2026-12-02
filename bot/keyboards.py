@@ -179,7 +179,7 @@ def giveaway_control_keyboard(gw: Giveaway) -> InlineKeyboardMarkup:
         rows.append([InlineKeyboardButton(text="📢 Get Shareable Post", callback_data=f"gw_ctrl:share:{gw.id}")])
         rows.append([InlineKeyboardButton(text="🗑 Delete Giveaway", callback_data=f"gw_ctrl:del_ask:{gw.id}")])
 
-    rows.append([InlineKeyboardButton(text="🔄 Refresh Stats", callback_data=f"gw_ctrl:view:{gw.id}")])
+    rows.append([InlineKeyboardButton(text="🔄 Refresh Stats", callback_data=f"gw_ctrl:refresh:{gw.id}")])
     rows.append([InlineKeyboardButton(text="⬅️ Back to Giveaways", callback_data="gw_ctrl:list:active")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 

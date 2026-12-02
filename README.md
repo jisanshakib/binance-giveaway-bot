@@ -37,6 +37,8 @@ binance-giveaway-bot/
 │   ├── models.py
 │   ├── session.py
 │   └── repository.py
+├── utils/                   # Async-safe in-memory TTL cache for hot menu/admin/channel reads
+│   └── cache.py
 ├── main.py                  # Unified FastAPI + Telegram Bot startup (webhook & polling modes)
 ├── config.py                # Environment configuration & Supabase URL sanitizer
 ├── requirements.txt         # Python dependencies
@@ -56,7 +58,7 @@ binance-giveaway-bot/
 ### 1. Drag & Drop Upload to GitHub
 1. Create a new **Private** (recommended) GitHub repository.
 2. Click **Add file -> Upload files** on GitHub.
-3. Select **only** the 4 folders (`bot/`, `web/`, `blockchain/`, `database/`) and the 10 root files (`main.py`, `config.py`, `requirements.txt`, `Dockerfile`, `Procfile`, `railway.json`, `render.yaml`, `.env.example`, `.gitignore`, `README.md`) and drag them into GitHub.
+3. Select **only** the 5 folders (`bot/`, `web/`, `blockchain/`, `database/`, `utils/`) and the 11 root files (`main.py`, `config.py`, `requirements.txt`, `Dockerfile`, `.dockerignore`, `Procfile`, `railway.json`, `render.yaml`, `.env.example`, `.gitignore`, `README.md`) and drag them into GitHub.
 4. Click **Commit changes**. Never upload a real `.env` file.
 
 ### 2. Initialize Supabase Database

@@ -598,8 +598,7 @@ async def cb_check_prelaunch_balance(
         )
         await state.clear()
 
-        me = await bot.get_me()
-        bot_username = me.username or ""
+        bot_username = await repo.cache.get_bot_username(bot)
         share_link = build_giveaway_deep_link(bot_username, gw.public_code)
         share_post = format_giveaway_share_post(gw, bot_username)
 

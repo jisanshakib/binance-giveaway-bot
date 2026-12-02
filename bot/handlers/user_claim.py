@@ -21,6 +21,7 @@ from config import Settings
 from database.models import Giveaway
 from database.repository import ClaimReserveStatus, GiveawayRepository
 from bot.validators import is_valid_bsc_address
+from utils.cache import BotCache
 
 logger = logging.getLogger(__name__)
 router = Router(name="user_claim")
@@ -28,8 +29,21 @@ router = Router(name="user_claim")
 JOIN_CHANNELS_PROMPT_BN = "⚠️ এই চ্যানেলগুলোতে জয়েন করে আসুন:"
 
 
-async def check_user_joined_all_channels(bot: Bot, gw: Giveaway, user_id: int) -> tuple[bool, list[str]]:
-    """Verify membership across 100% of required channels for this giveaway."""
+async def check_user_joined_all_channels(
+    bot: Bot,
+    gw: Giveaway,
+    user_id: int,
+    *,
+    cache: BotCache | None = None,
+    use_cache: bool = True,
+) -> tuple[bool, list[str]]:
+    """Verify membership across 100% of required channels (short-TTL cache for positive joins only)."""
+    cache_key = cache.channel_verify_key(gw.id, user_id) if cache is not None else None
+    if use_cache and cache is not None and cache_key is not None:
+        cached = cache.get(cache_key)
+        if cache.is_hit(cached) and cached is True:
+            return True, []
+
     missing: list[str] = []
     for ch in gw.required_channels or []:
         chat_id = ch.get("chat_id")
@@ -46,7 +60,14 @@ async def check_user_joined_all_channels(bot: Bot, gw: Giveaway, user_id: int) -
         except Exception as exc:
             logger.warning("get_chat_member failed for chat=%s user=%s: %s", chat_id, user_id, exc)
             missing.append(ch.get("title") or ch.get("username") or str(chat_id))
-    return len(missing) == 0, missing
+
+    joined_all = len(missing) == 0
+    if cache is not None and cache_key is not None:
+        if joined_all:
+            cache.set(cache_key, True, cache.CHANNEL_VERIFY_TTL)
+        else:
+            cache.invalidate_channel_verify(gw.id, user_id)
+    return joined_all, missing
 
 
 def _format_reward_claim_page(gw: Giveaway) -> str:
@@ -114,8 +135,8 @@ async def open_giveaway_for_user(
         )
         return
 
-    # Check required channels
-    joined_all, _ = await check_user_joined_all_channels(bot, gw, user.id)
+    # Check required channels (short-TTL cache for positive joins; negative never cached)
+    joined_all, _ = await check_user_joined_all_channels(bot, gw, user.id, cache=repo.cache, use_cache=True)
     if not joined_all:
         await message.answer(
             f"{JOIN_CHANNELS_PROMPT_BN}\n\n"
@@ -151,7 +172,8 @@ async def cb_verify_channels(
         await callback.answer(elig.message, show_alert=True)
         return
 
-    joined_all, missing = await check_user_joined_all_channels(bot, gw, user.id)
+    # Always run live check when user explicitly taps [Check & Verify]
+    joined_all, missing = await check_user_joined_all_channels(bot, gw, user.id, cache=repo.cache, use_cache=False)
     if not joined_all:
         await callback.answer(
             f"⚠️ Please join all required channels first! Missing: {len(missing)}",
@@ -183,8 +205,8 @@ async def cb_start_claim(
         await callback.answer(elig.message or "Unable to claim.", show_alert=True)
         return
 
-    # Re-confirm channel membership before accepting address
-    joined_all, _ = await check_user_joined_all_channels(bot, gw, user.id)
+    # Re-confirm channel membership before accepting address (uses short 15s positive cache)
+    joined_all, _ = await check_user_joined_all_channels(bot, gw, user.id, cache=repo.cache, use_cache=True)
     if not joined_all:
         await callback.answer("⚠️ Please stay joined in all required channels!", show_alert=True)
         await callback.message.edit_text(  # type: ignore[union-attr]
@@ -252,14 +274,14 @@ async def msg_receive_bep20_wallet(
 
     checksum_addr = bsc_service.to_checksum_address(raw_addr)
 
-    # Fetch giveaway & enforce channel membership right before reserving slot
-    gw_check = await repo.get_giveaway_by_id(int(gw_id))
+    # Fetch fresh giveaway & enforce live uncached channel membership right before reserving slot
+    gw_check = await repo.get_giveaway_by_id(int(gw_id), use_cache=False)
     if not gw_check:
         await state.clear()
         await message.answer("❌ Giveaway not found.")
         return
 
-    joined_all, _ = await check_user_joined_all_channels(bot, gw_check, user.id)
+    joined_all, _ = await check_user_joined_all_channels(bot, gw_check, user.id, cache=repo.cache, use_cache=False)
     if not joined_all:
         await state.clear()
         await message.answer(

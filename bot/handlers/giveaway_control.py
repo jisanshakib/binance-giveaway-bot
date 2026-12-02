@@ -44,14 +44,15 @@ async def _render_giveaway_control(
     bot: Bot,
     repo: GiveawayRepository,
     edit: bool = True,
+    use_cache: bool = True,
 ) -> None:
-    analytics = await repo.get_giveaway_analytics(giveaway_id)
+    analytics = await repo.get_giveaway_analytics(giveaway_id, use_cache=use_cache)
     if not analytics or analytics.giveaway.creator_admin_id != admin.id:
         await target_message.answer("⚠️ Giveaway not found or you do not own it.")
         return
 
-    me = await bot.get_me()
-    text = format_giveaway_control_card(analytics, me.username or "")
+    bot_username = await repo.cache.get_bot_username(bot)
+    text = format_giveaway_control_card(analytics, bot_username)
     kb = giveaway_control_keyboard(analytics.giveaway)
     if edit:
         await safe_edit_or_send(target_message, text, reply_markup=kb, disable_web_page_preview=True)
@@ -89,6 +90,7 @@ async def cb_list_giveaways(
 
 
 @router.callback_query(F.data.startswith("gw_ctrl:view:"))
+@router.callback_query(F.data.startswith("gw_ctrl:refresh:"))
 async def cb_view_giveaway(
     callback: CallbackQuery,
     bot: Bot,
@@ -101,8 +103,10 @@ async def cb_view_giveaway(
         return
 
     await state.clear()
-    gw_id = int(callback.data.split(":")[-1])  # type: ignore[union-attr]
-    await callback.answer()
+    raw_cb = callback.data or ""
+    force_refresh = raw_cb.startswith("gw_ctrl:refresh:")
+    gw_id = int(raw_cb.split(":")[-1])
+    await callback.answer("Refreshed!" if force_refresh else None)
     await _render_giveaway_control(
         callback.message,  # type: ignore[arg-type]
         giveaway_id=gw_id,
@@ -110,6 +114,7 @@ async def cb_view_giveaway(
         bot=bot,
         repo=repo,
         edit=True,
+        use_cache=not force_refresh,
     )
 
 
@@ -131,9 +136,9 @@ async def cb_share_post(
         return
 
     await callback.answer("Shareable post sent below!")
-    me = await bot.get_me()
+    bot_username = await repo.cache.get_bot_username(bot)
     await callback.message.answer(  # type: ignore[union-attr]
-        format_giveaway_share_post(gw, me.username or ""),
+        format_giveaway_share_post(gw, bot_username),
         parse_mode="HTML",
         disable_web_page_preview=True,
     )
