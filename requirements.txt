@@ -4,10 +4,10 @@ aiogram==3.15.0
 # FastAPI & ASGI Server (Railway / Render Webhook + Wallet Bridge)
 fastapi==0.115.6
 uvicorn[standard]==0.32.1
-pydantic==2.10.3
+pydantic==2.9.2
 
-# Supabase PostgreSQL Async Stack
-SQLAlchemy==2.0.36
+# Supabase PostgreSQL Async Stack (asyncio extra installs required greenlet)
+SQLAlchemy[asyncio]==2.0.36
 asyncpg==0.30.0
 
 # BNB Smart Chain (BSC) Web3 & Signatures
