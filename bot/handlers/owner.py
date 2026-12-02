@@ -1,4 +1,4 @@
-"""Owner-only Multi-Admin management (/add_admin @username, /remove_admin @username, Inline Panel) — Bangla UI."""
+"""Owner-only Multi-Admin management (/add_admin @username, /remove_admin @username, Bottom Reply Menu) — Bangla UI."""
 
 from __future__ import annotations
 
@@ -7,10 +7,14 @@ from html import escape
 from aiogram import F, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import Message
 
-from bot.formatters import safe_edit_or_send
-from bot.keyboards import cancel_to_home_keyboard, owner_admins_keyboard
+from bot.keyboards import (
+    BTN_OWNER_ADD_ADMIN,
+    home_only_reply_keyboard,
+    normalize_menu_text,
+    owner_admins_reply_keyboard,
+)
 from bot.states import OwnerManageStates
 from bot.validators import normalize_username
 from database.models import Admin
@@ -36,45 +40,65 @@ def _format_admins_panel(admins: list[Admin]) -> str:
     return "\n".join(lines)
 
 
-@router.callback_query(F.data == "owner:admins")
-async def cb_owner_admins(
-    callback: CallbackQuery,
+@router.message(
+    OwnerManageStates.managing_admins,
+    F.text.func(lambda t: normalize_menu_text(t) == normalize_menu_text(BTN_OWNER_ADD_ADMIN)),
+)
+async def msg_owner_add_admin_prompt(
+    message: Message,
+    admin: Admin | None,
+    state: FSMContext,
+) -> None:
+    if not admin or admin.role != "OWNER":
+        await state.clear()
+        return
+
+    await state.set_state(OwnerManageStates.waiting_add_admin_username)
+    await message.answer(
+        "➕ <b>নতুন অ্যাডমিন যোগ করুন</b>\n\n"
+        "যাকে অ্যাডমিন করতে চান তার টেলিগ্রাম <code>@username</code> পাঠান (যেমন: <code>@johndoe</code>)।\n"
+        "তিনি বটে <code>/start</code> দিলেই তার অ্যাকাউন্ট অটো-বাইন্ড হয়ে যাবে।",
+        parse_mode="HTML",
+        reply_markup=home_only_reply_keyboard(placeholder="@username পাঠান..."),
+    )
+
+
+@router.message(
+    OwnerManageStates.managing_admins,
+    F.text.func(lambda t: (t or "").strip().startswith("🗑 রিমুভ ")),
+)
+async def msg_owner_remove_admin_btn(
+    message: Message,
     admin: Admin | None,
     repo: GiveawayRepository,
     state: FSMContext,
 ) -> None:
     if not admin or admin.role != "OWNER":
-        await callback.answer("⛔ এই অপশনটি শুধুমাত্র ওনারের জন্য।", show_alert=True)
+        await state.clear()
         return
 
-    await state.clear()
-    await callback.answer()
+    raw_target = (message.text or "").strip()[len("🗑 রিমুভ ") :].strip()
+    ok = False
+    if raw_target.startswith("ID:"):
+        try:
+            tg_id = int(raw_target[3:].strip())
+            target_adm = await repo.get_admin_by_tg_id(tg_id)
+            if target_adm:
+                ok, _ = await repo.remove_admin(target_adm.id)
+        except ValueError:
+            ok = False
+    else:
+        norm = normalize_username(raw_target)
+        if norm:
+            ok, _ = await repo.remove_admin_by_username(norm)
+
     admins = await repo.list_active_admins()
-    await safe_edit_or_send(
-        callback.message,  # type: ignore[arg-type]
-        _format_admins_panel(admins),
-        reply_markup=owner_admins_keyboard(admins),
-    )
-
-
-@router.callback_query(F.data == "owner:add_admin")
-async def cb_owner_add_admin(
-    callback: CallbackQuery,
-    admin: Admin | None,
-    state: FSMContext,
-) -> None:
-    if not admin or admin.role != "OWNER":
-        await callback.answer("⛔ এই অপশনটি শুধুমাত্র ওনারের জন্য।", show_alert=True)
-        return
-
-    await callback.answer()
-    await state.set_state(OwnerManageStates.waiting_add_admin_username)
-    await safe_edit_or_send(
-        callback.message,  # type: ignore[arg-type]
-        "➕ <b>নতুন অ্যাডমিন যোগ করুন</b>\n\n"
-        "যাকে অ্যাডমিন করতে চান তার টেলিগ্রাম <code>@username</code> পাঠান (যেমন: <code>@johndoe</code>)।\n"
-        "তিনি বটে <code>/start</code> দিলেই তার অ্যাকাউন্ট অটো-বাইন্ড হয়ে যাবে।",
-        reply_markup=cancel_to_home_keyboard(),
+    await state.set_state(OwnerManageStates.managing_admins)
+    status_line = f"✅ <b>{escape(raw_target)}</b> কে অ্যাডমিন তালিকা থেকে রিমুভ করা হয়েছে।" if ok else "⚠️ এই অ্যাডমিনকে রিমুভ করা যায়নি।"
+    await message.answer(
+        f"{status_line}\n\n{_format_admins_panel(admins)}",
+        parse_mode="HTML",
+        reply_markup=owner_admins_reply_keyboard(admins),
     )
 
 
@@ -94,12 +118,12 @@ async def msg_owner_add_admin_username(
         await message.answer(
             "❌ সঠিক টেলিগ্রাম <code>@username</code> পাঠান (৫–৩২ অক্ষর)।",
             parse_mode="HTML",
-            reply_markup=cancel_to_home_keyboard(),
+            reply_markup=home_only_reply_keyboard(placeholder="@username পাঠান..."),
         )
         return
 
     added_admin, created = await repo.add_admin_by_username(norm, added_by_tg_id=message.from_user.id)
-    await state.clear()
+    await state.set_state(OwnerManageStates.managing_admins)
     admins = await repo.list_active_admins()
 
     status_msg = (
@@ -111,33 +135,7 @@ async def msg_owner_add_admin_username(
     await message.answer(
         f"{status_msg}\n\n{_format_admins_panel(admins)}",
         parse_mode="HTML",
-        reply_markup=owner_admins_keyboard(admins),
-    )
-
-
-@router.callback_query(F.data.startswith("owner:rem_admin:"))
-async def cb_owner_remove_admin(
-    callback: CallbackQuery,
-    admin: Admin | None,
-    repo: GiveawayRepository,
-) -> None:
-    if not admin or admin.role != "OWNER":
-        await callback.answer("⛔ এই অপশনটি শুধুমাত্র ওনারের জন্য।", show_alert=True)
-        return
-
-    try:
-        target_id = int(callback.data.split(":")[-1])  # type: ignore[union-attr]
-    except ValueError:
-        await callback.answer("অবৈধ অ্যাডমিন আইডি।", show_alert=True)
-        return
-
-    ok, _ = await repo.remove_admin(target_id)
-    await callback.answer("✅ অ্যাডমিন রিমুভ করা হয়েছে।" if ok else "⚠️ রিমুভ করা যায়নি।", show_alert=not ok)
-    admins = await repo.list_active_admins()
-    await safe_edit_or_send(
-        callback.message,  # type: ignore[arg-type]
-        _format_admins_panel(admins),
-        reply_markup=owner_admins_keyboard(admins),
+        reply_markup=owner_admins_reply_keyboard(admins),
     )
 
 
@@ -147,6 +145,7 @@ async def cmd_add_admin(
     command: CommandObject,
     admin: Admin | None,
     repo: GiveawayRepository,
+    state: FSMContext,
 ) -> None:
     if not admin or admin.role != "OWNER" or not message.from_user:
         await message.answer("⛔ শুধুমাত্র ওনার নতুন অ্যাডমিন যোগ করতে পারবেন।")
@@ -160,6 +159,7 @@ async def cmd_add_admin(
 
     added, created = await repo.add_admin_by_username(norm, added_by_tg_id=message.from_user.id)
     admins = await repo.list_active_admins()
+    await state.set_state(OwnerManageStates.managing_admins)
     note = (
         f"✅ <b>@{escape(added.username or norm)}</b> কে অ্যাডমিন হিসেবে যোগ করা হয়েছে।"
         if created
@@ -168,7 +168,7 @@ async def cmd_add_admin(
     await message.answer(
         f"{note}\n\n{_format_admins_panel(admins)}",
         parse_mode="HTML",
-        reply_markup=owner_admins_keyboard(admins),
+        reply_markup=owner_admins_reply_keyboard(admins),
     )
 
 
@@ -178,6 +178,7 @@ async def cmd_remove_admin(
     command: CommandObject,
     admin: Admin | None,
     repo: GiveawayRepository,
+    state: FSMContext,
 ) -> None:
     if not admin or admin.role != "OWNER":
         await message.answer("⛔ শুধুমাত্র ওনার অ্যাডমিন রিমুভ করতে পারবেন।")
@@ -191,9 +192,10 @@ async def cmd_remove_admin(
 
     ok, _ = await repo.remove_admin_by_username(norm)
     admins = await repo.list_active_admins()
+    await state.set_state(OwnerManageStates.managing_admins)
     msg_text = f"✅ @{escape(norm)} কে রিমুভ করা হয়েছে।" if ok else f"⚠️ অ্যাক্টিভ অ্যাডমিন @{escape(norm)} পাওয়া যায়নি।"
     await message.answer(
         f"{msg_text}\n\n{_format_admins_panel(admins)}",
         parse_mode="HTML",
-        reply_markup=owner_admins_keyboard(admins),
+        reply_markup=owner_admins_reply_keyboard(admins),
     )

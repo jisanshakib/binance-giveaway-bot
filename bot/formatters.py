@@ -110,10 +110,15 @@ def build_giveaway_deep_link(bot_username: str, public_code: str) -> str:
 
 
 def format_giveaway_share_post(gw: Giveaway, bot_username: str = "") -> str:
-    """Ready-to-forward Bangla giveaway announcement post (claim link lives cleanly on its inline button)."""
+    """Ready-to-forward Bangla giveaway announcement post (clean inline text CTA, no raw URL or inline buttons)."""
     mode_label = "⚡ FCFS (আগে আসলে আগে পাবেন)" if gw.mode == "FCFS" else "⭐ Priority (নির্বাচিত তালিকা)"
     total_pool = format_usd(gw.total_budget_usd)
     reward_str = format_usd(gw.reward_amount_usd)
+    cta_line = (
+        f'👇 <a href="{escape(build_giveaway_deep_link(bot_username, gw.public_code))}"><b>🎁 এখনই ক্লেইম করুন — {reward_str}</b></a>'
+        if bot_username
+        else f"👇 <b>আপনার {reward_str} ক্লেইম করুন!</b>"
+    )
 
     return (
         f"🎉 <b>লাইভ BEP20 USDT গিভঅ্যাওয়ে!</b> 🎉\n\n"
@@ -122,7 +127,7 @@ def format_giveaway_share_post(gw: Giveaway, bot_username: str = "") -> str:
         f"🏆 <b>মোট প্রাইজ পুল:</b> {total_pool} ({gw.total_slots} জন বিজয়ী)\n"
         f"⚙️ <b>মোড:</b> {mode_label}\n"
         f"⚡ <b>পেআউট:</b> ইনস্ট্যান্ট অটো-পেআউট (BSC)\n\n"
-        f"👇 <b>আপনার {reward_str} ক্লেইম করতে নিচের বাটনে ক্লিক করুন!</b>"
+        f"{cta_line}"
     )
 
 

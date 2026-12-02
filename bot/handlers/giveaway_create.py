@@ -1,4 +1,4 @@
-"""6-Step Giveaway Creation FSM with strict wallet gatekeeper, 100% bot admin check, Smart Username Parser, and live BSC balance verification."""
+"""6-Step Giveaway Creation FSM with strict wallet gatekeeper, 100% bot admin check, Smart Username Parser, and live BSC balance verification (Bottom Reply Menu)."""
 
 from __future__ import annotations
 
@@ -9,26 +9,29 @@ from typing import Any
 
 from aiogram import Bot, F, Router
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import Message
 
-from blockchain.baw_service import BawWalletService
 from blockchain.bsc_service import BSCService
 from bot.formatters import (
-    build_giveaway_deep_link,
     format_balance_report,
     format_giveaway_share_post,
     format_usd,
-    safe_edit_or_send,
 )
-from bot.handlers.wallet import send_wallet_connect_qr_and_link
 from bot.keyboards import (
-    cancel_to_home_keyboard,
-    create_channels_keyboard,
-    create_mode_keyboard,
-    giveaway_share_post_keyboard,
-    launched_giveaway_keyboard,
-    prelaunch_balance_keyboard,
-    priority_usernames_keyboard,
+    BTN_CREATE_CHECK_CHANNELS,
+    BTN_CREATE_CLEAR_CHANNELS,
+    BTN_CREATE_NEXT_MODE,
+    BTN_MODE_FCFS,
+    BTN_MODE_PRIORITY,
+    BTN_PRELAUNCH_CHECK,
+    BTN_PRIORITY_CLEAR,
+    admin_bottom_menu_keyboard,
+    create_channels_reply_keyboard,
+    create_mode_reply_keyboard,
+    home_only_reply_keyboard,
+    normalize_menu_text,
+    prelaunch_balance_reply_keyboard,
+    priority_usernames_reply_keyboard,
 )
 from bot.states import GiveawayCreateStates
 from bot.validators import (
@@ -43,7 +46,7 @@ from database.repository import GiveawayRepository
 
 router = Router(name="giveaway_create")
 
-# Per-admin launch lock prevents duplicate giveaways if an admin double-clicks the balance check button
+# Per-admin launch lock prevents duplicate giveaways if an admin double-taps the balance check button
 _ADMIN_LAUNCH_LOCKS: dict[int, asyncio.Lock] = {}
 
 
@@ -121,146 +124,33 @@ def _format_prelaunch_summary(data: dict[str, Any], wallet_address: str) -> str:
         f"💵 <b>প্রতি ইউজার রিওয়ার্ড:</b> {format_usd(reward)}\n"
         f"💰 <b>মোট প্রয়োজনীয় USDT:</b> <b>{format_usd(total_required)}</b>\n"
         f"🏦 <b>পে-আউট ওয়ালেট:</b> <code>{escape(wallet_address)}</code>\n\n"
-        f"লাইভ BSC USDT ও BNB গ্যাস ব্যালেন্স যাচাই করে লঞ্চ করতে নিচের <b>💰 পেমেন্ট ওয়ালেট ব্যালেন্স চেক করুন</b> বাটনে ট্যাপ করুন।"
+        f"লাইভ BSC USDT ও BNB গ্যাস ব্যালেন্স যাচাই করে লঞ্চ করতে নিচের <b>💰 ওয়ালেট ব্যালেন্স চেক ও লঞ্চ করুন</b> বাটনে ট্যাপ করুন।"
     )
-
-
-# ------------------------------------------------------------------
-# Step 1: Strict Agent Wallet Gatekeeper
-# ------------------------------------------------------------------
-@router.callback_query(F.data == "gw_create:start")
-async def cb_create_start(
-    callback: CallbackQuery,
-    bot: Bot,
-    admin: Admin | None,
-    settings: Settings,
-    repo: GiveawayRepository,
-    bsc_service: BSCService,
-    baw_service: BawWalletService,
-    state: FSMContext,
-) -> None:
-    if not admin:
-        await callback.answer("⛔ অ্যাডমিন অ্যাক্সেস প্রয়োজন।", show_alert=True)
-        return
-
-    await state.clear()
-    await callback.answer()
-
-    # Strict Gatekeeper: Block giveaway creation if wallet is NOT connected
-    if not admin.is_wallet_connected or not admin.wallet_address or not admin.encrypted_agent_key:
-        await send_wallet_connect_qr_and_link(
-            callback.message,  # type: ignore[arg-type]
-            bot=bot,
-            admin=admin,
-            settings=settings,
-            repo=repo,
-            bsc_service=bsc_service,
-            baw_service=baw_service,
-            state=state,
-            header_note=(
-                "⛔ <b>ধাপ ১ — আগে ওয়ালেট কানেক্ট করুন!</b>\n"
-                "গিভঅ্যাওয়ে তৈরি করতে আপনার Binance Agentic Wallet কানেক্ট করা আবশ্যক।"
-            ),
-        )
-        return
-
-    await state.set_state(GiveawayCreateStates.waiting_channels)
-    await state.update_data(channels=[], all_channels_verified=False)
-
-    text = _format_channels_step_text([])
-    try:
-        await callback.message.edit_text(  # type: ignore[union-attr]
-            text,
-            parse_mode="HTML",
-            reply_markup=create_channels_keyboard(has_channels=False, all_verified=False),
-        )
-    except Exception:
-        await callback.message.answer(  # type: ignore[union-attr]
-            text,
-            parse_mode="HTML",
-            reply_markup=create_channels_keyboard(has_channels=False, all_verified=False),
-        )
 
 
 # ------------------------------------------------------------------
 # Step 2: Multi-Channel Requirement & 100% Bot Admin Verification
+# (Button handlers registered BEFORE generic channel-input handler)
 # ------------------------------------------------------------------
-@router.message(GiveawayCreateStates.waiting_channels)
-async def msg_create_add_channels(
-    message: Message,
-    admin: Admin | None,
-    state: FSMContext,
-) -> None:
-    if not admin:
-        await state.clear()
-        return
-
-    raw = (message.text or "").strip()
-    try:
-        parsed_entries = parse_channel_input(raw)
-    except ValueError as exc:
-        await message.answer(
-            f"❌ {escape(str(exc))}",
-            parse_mode="HTML",
-            reply_markup=create_channels_keyboard(
-                has_channels=bool((await state.get_data()).get("channels")),
-                all_verified=False,
-            ),
-        )
-        return
-
-    if not parsed_entries:
-        await message.answer("⚠️ অন্তত একটি চ্যানেল লিংক, @username অথবা প্রাইভেট চ্যানেল ID ও ইনভাইট লিংক পাঠান।")
-        return
-
-    data = await state.get_data()
-    channels: list[dict[str, Any]] = list(data.get("channels", []))
-    existing_keys = {str(c.get("chat_identifier")).lower() for c in channels}
-
-    added_count = 0
-    for entry in parsed_entries:
-        key = str(entry.chat_identifier).lower()
-        if key not in existing_keys:
-            existing_keys.add(key)
-            channels.append(
-                {
-                    "chat_identifier": entry.chat_identifier,
-                    "chat_id": entry.chat_identifier if isinstance(entry.chat_identifier, int) else None,
-                    "username": entry.chat_identifier if isinstance(entry.chat_identifier, str) else None,
-                    "invite_link": entry.invite_link,
-                    "title": None,
-                    "bot_is_admin": False,
-                }
-            )
-            added_count += 1
-
-    await state.update_data(channels=channels, all_channels_verified=False)
-    note = (
-        f"➕ {added_count}টি চ্যানেল যোগ হয়েছে। যাচাই করতে <b>✅ বট অ্যাডমিন স্ট্যাটাস চেক করুন</b> ট্যাপ করুন।"
-        if added_count > 0
-        else "ℹ️ এই চ্যানেল(গুলো) আগেই তালিকায় আছে। <b>✅ বট অ্যাডমিন স্ট্যাটাস চেক করুন</b> ট্যাপ করুন।"
-    )
-    await message.answer(
-        _format_channels_step_text(channels, check_summary=note),
-        parse_mode="HTML",
-        reply_markup=create_channels_keyboard(has_channels=bool(channels), all_verified=False),
-    )
-
-
-@router.callback_query(GiveawayCreateStates.waiting_channels, F.data == "gw_create:clear_channels")
-async def cb_clear_channels(callback: CallbackQuery, state: FSMContext) -> None:
+@router.message(
+    GiveawayCreateStates.waiting_channels,
+    F.text.func(lambda t: normalize_menu_text(t) == normalize_menu_text(BTN_CREATE_CLEAR_CHANNELS)),
+)
+async def msg_clear_channels(message: Message, state: FSMContext) -> None:
     await state.update_data(channels=[], all_channels_verified=False)
-    await callback.answer("চ্যানেল তালিকা মুছে ফেলা হয়েছে।")
-    await callback.message.edit_text(  # type: ignore[union-attr]
-        _format_channels_step_text([]),
+    await message.answer(
+        _format_channels_step_text([], check_summary="🗑 চ্যানেল তালিকা মুছে ফেলা হয়েছে।"),
         parse_mode="HTML",
-        reply_markup=create_channels_keyboard(has_channels=False, all_verified=False),
+        reply_markup=create_channels_reply_keyboard(has_channels=False, all_verified=False),
     )
 
 
-@router.callback_query(GiveawayCreateStates.waiting_channels, F.data == "gw_create:check_channels")
-async def cb_check_bot_admin_status(
-    callback: CallbackQuery,
+@router.message(
+    GiveawayCreateStates.waiting_channels,
+    F.text.func(lambda t: normalize_menu_text(t) == normalize_menu_text(BTN_CREATE_CHECK_CHANNELS)),
+)
+async def msg_check_bot_admin_status(
+    message: Message,
     bot: Bot,
     repo: GiveawayRepository,
     state: FSMContext,
@@ -268,10 +158,12 @@ async def cb_check_bot_admin_status(
     data = await state.get_data()
     channels: list[dict[str, Any]] = list(data.get("channels", []))
     if not channels:
-        await callback.answer("আগে অন্তত একটি চ্যানেল যোগ করুন।", show_alert=True)
+        await message.answer(
+            "⚠️ আগে অন্তত একটি চ্যানেল যোগ করুন।",
+            reply_markup=create_channels_reply_keyboard(has_channels=False, all_verified=False),
+        )
         return
 
-    await callback.answer("সব চ্যানেলে বটের অ্যাডমিন স্ট্যাটাস যাচাই হচ্ছে...")
     bot_id, _ = await repo.cache.get_bot_identity(bot)
 
     async def _verify_one(ch: dict[str, Any]) -> tuple[dict[str, Any], int | None, str | None]:
@@ -327,7 +219,6 @@ async def cb_check_bot_admin_status(
     for ch_copy, chat_id, failure in raw_results:
         if chat_id is not None:
             if chat_id in seen_chat_ids:
-                # Skip duplicate channel entered under both @username and numeric -100 ID
                 continue
             seen_chat_ids.add(chat_id)
         if failure:
@@ -338,7 +229,7 @@ async def cb_check_bot_admin_status(
     await state.update_data(channels=verified_channels, all_channels_verified=all_ok)
 
     if all_ok:
-        summary = "✅ <b>১০০% ভেরিফায়েড!</b> প্রতিটি চ্যানেলে বট অ্যাডমিন হিসেবে নিশ্চিত হয়েছে। এখন <b>➡️ মোড নির্বাচনে যান</b> ট্যাপ করুন।"
+        summary = "✅ <b>১০০% ভেরিফায়েড!</b> প্রতিটি চ্যানেলে বট অ্যাডমিন হিসেবে নিশ্চিত হয়েছে। এখন নিচের <b>➡️ পরবর্তী ধাপে যান (মোড নির্বাচন)</b> ট্যাপ করুন।"
     else:
         summary = (
             "❌ <b>যাচাই ব্যর্থ হয়েছে — এগোনো যাচ্ছে না:</b>\n"
@@ -346,60 +237,127 @@ async def cb_check_bot_admin_status(
             + "\n\nতালিকার সব চ্যানেলে বটকে Admin করে আবার <b>✅ বট অ্যাডমিন স্ট্যাটাস চেক করুন</b> ট্যাপ করুন।"
         )
 
-    await safe_edit_or_send(
-        callback.message,  # type: ignore[arg-type]
+    await message.answer(
         _format_channels_step_text(verified_channels, check_summary=summary),
-        reply_markup=create_channels_keyboard(has_channels=True, all_verified=all_ok),
+        parse_mode="HTML",
+        reply_markup=create_channels_reply_keyboard(has_channels=True, all_verified=all_ok),
     )
 
 
-@router.callback_query(GiveawayCreateStates.waiting_channels, F.data == "gw_create:next_mode")
-async def cb_proceed_to_mode(callback: CallbackQuery, state: FSMContext) -> None:
+@router.message(
+    GiveawayCreateStates.waiting_channels,
+    F.text.func(lambda t: normalize_menu_text(t) == normalize_menu_text(BTN_CREATE_NEXT_MODE)),
+)
+async def msg_proceed_to_mode(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     channels = data.get("channels", [])
-    # Strict enforcement: 100% channels must be verified
     if not channels or not data.get("all_channels_verified") or not all(c.get("bot_is_admin") for c in channels):
-        await callback.answer(
+        await message.answer(
             "⛔ আগে সব চ্যানেলে বটের অ্যাডমিন স্ট্যাটাস ১০০% ভেরিফাই করুন!",
-            show_alert=True,
+            reply_markup=create_channels_reply_keyboard(has_channels=bool(channels), all_verified=False),
         )
         return
 
-    await callback.answer()
     await state.set_state(GiveawayCreateStates.waiting_mode)
-    await callback.message.edit_text(  # type: ignore[union-attr]
+    await message.answer(
         "⚙️ <b>ধাপ ৩/৬ — গিভঅ্যাওয়ে মোড নির্বাচন করুন</b>\n\n"
         "• <b>⚡ FCFS (আগে আসলে আগে পাবেন):</b> আবশ্যক চ্যানেলে জয়েন করা যে কেউ স্লট থাকা পর্যন্ত ক্লেইম করতে পারবে।\n"
         "• <b>⭐ Priority (নির্বাচিত তালিকা):</b> শুধুমাত্র আপনার দেওয়া নির্দিষ্ট টেলিগ্রাম <code>@username</code> গুলোই ক্লেইম করতে পারবে।",
         parse_mode="HTML",
-        reply_markup=create_mode_keyboard(),
+        reply_markup=create_mode_reply_keyboard(),
+    )
+
+
+@router.message(GiveawayCreateStates.waiting_channels)
+async def msg_create_add_channels(
+    message: Message,
+    admin: Admin | None,
+    state: FSMContext,
+) -> None:
+    if not admin:
+        await state.clear()
+        return
+
+    raw = (message.text or "").strip()
+    try:
+        parsed_entries = parse_channel_input(raw)
+    except ValueError as exc:
+        await message.answer(
+            f"❌ {escape(str(exc))}",
+            parse_mode="HTML",
+            reply_markup=create_channels_reply_keyboard(
+                has_channels=bool((await state.get_data()).get("channels")),
+                all_verified=False,
+            ),
+        )
+        return
+
+    if not parsed_entries:
+        await message.answer("⚠️ অন্তত একটি চ্যানেল লিংক, @username অথবা প্রাইভেট চ্যানেল ID ও ইনভাইট লিংক পাঠান।")
+        return
+
+    data = await state.get_data()
+    channels: list[dict[str, Any]] = list(data.get("channels", []))
+    existing_keys = {str(c.get("chat_identifier")).lower() for c in channels}
+
+    added_count = 0
+    for entry in parsed_entries:
+        key = str(entry.chat_identifier).lower()
+        if key not in existing_keys:
+            existing_keys.add(key)
+            channels.append(
+                {
+                    "chat_identifier": entry.chat_identifier,
+                    "chat_id": entry.chat_identifier if isinstance(entry.chat_identifier, int) else None,
+                    "username": entry.chat_identifier if isinstance(entry.chat_identifier, str) else None,
+                    "invite_link": entry.invite_link,
+                    "title": None,
+                    "bot_is_admin": False,
+                }
+            )
+            added_count += 1
+
+    await state.update_data(channels=channels, all_channels_verified=False)
+    note = (
+        f"➕ {added_count}টি চ্যানেল যোগ হয়েছে। যাচাই করতে নিচের <b>✅ বট অ্যাডমিন স্ট্যাটাস চেক করুন</b> ট্যাপ করুন।"
+        if added_count > 0
+        else "ℹ️ এই চ্যানেল(গুলো) আগেই তালিকায় আছে। <b>✅ বট অ্যাডমিন স্ট্যাটাস চেক করুন</b> ট্যাপ করুন।"
+    )
+    await message.answer(
+        _format_channels_step_text(channels, check_summary=note),
+        parse_mode="HTML",
+        reply_markup=create_channels_reply_keyboard(has_channels=bool(channels), all_verified=False),
     )
 
 
 # ------------------------------------------------------------------
 # Step 3: Mode Selection (FCFS vs Priority + Smart Username Parser)
 # ------------------------------------------------------------------
-@router.callback_query(GiveawayCreateStates.waiting_mode, F.data.in_({"gw_create:mode:FCFS", "gw_create:mode:PRIORITY"}))
-async def cb_select_mode(callback: CallbackQuery, state: FSMContext) -> None:
-    mode = callback.data.split(":")[-1]  # type: ignore[union-attr]
-    await callback.answer()
-    await state.update_data(mode=mode)
-
-    if mode == "FCFS":
+@router.message(GiveawayCreateStates.waiting_mode)
+async def msg_select_mode(message: Message, state: FSMContext) -> None:
+    norm = normalize_menu_text(message.text)
+    if norm in {normalize_menu_text(BTN_MODE_FCFS), "fcfs"}:
+        await state.update_data(mode="FCFS")
         await state.set_state(GiveawayCreateStates.waiting_fcfs_slots)
-        await callback.message.edit_text(  # type: ignore[union-attr]
+        await message.answer(
             "⚡ <b>ধাপ ৩/৬ — FCFS মোট স্লট সংখ্যা</b>\n\n"
             "মোট কতজন বিজয়ী পাবেন সেই <b>স্লট সংখ্যা</b> লিখুন (যেমন: <code>50</code>):",
             parse_mode="HTML",
-            reply_markup=cancel_to_home_keyboard(),
+            reply_markup=home_only_reply_keyboard(placeholder="মোট স্লট সংখ্যা লিখুন..."),
         )
-    else:
-        await state.update_data(priority_usernames=[])
+    elif norm in {normalize_menu_text(BTN_MODE_PRIORITY), "priority"}:
+        await state.update_data(mode="PRIORITY", priority_usernames=[])
         await state.set_state(GiveawayCreateStates.waiting_priority_usernames)
-        await callback.message.edit_text(  # type: ignore[union-attr]
+        await message.answer(
             _format_priority_step_text([]),
             parse_mode="HTML",
-            reply_markup=priority_usernames_keyboard(count=0),
+            reply_markup=priority_usernames_reply_keyboard(count=0),
+        )
+    else:
+        await message.answer(
+            "⚠️ নিচের মেনু থেকে <b>⚡ FCFS</b> অথবা <b>⭐ Priority</b> নির্বাচন করুন।",
+            parse_mode="HTML",
+            reply_markup=create_mode_reply_keyboard(),
         )
 
 
@@ -411,7 +369,7 @@ async def msg_fcfs_slots(message: Message, state: FSMContext) -> None:
         await message.answer(
             f"❌ {escape(str(exc))}",
             parse_mode="HTML",
-            reply_markup=cancel_to_home_keyboard(),
+            reply_markup=home_only_reply_keyboard(placeholder="মোট স্লট সংখ্যা লিখুন..."),
         )
         return
 
@@ -422,7 +380,45 @@ async def msg_fcfs_slots(message: Message, state: FSMContext) -> None:
         f"মোড: <b>⚡ FCFS ({slots} স্লট)</b>\n"
         f"প্রতি ইউজার কত <b>USD ($)</b> পাবেন তা লিখুন (দশমিক সাপোর্টেড, যেমন: <code>0.05</code>, <code>0.25</code>, <code>1.50</code>):",
         parse_mode="HTML",
-        reply_markup=cancel_to_home_keyboard(),
+        reply_markup=home_only_reply_keyboard(placeholder="USD পরিমাণ লিখুন (যেমন 0.25)..."),
+    )
+
+
+@router.message(
+    GiveawayCreateStates.waiting_priority_usernames,
+    F.text.func(lambda t: normalize_menu_text(t) == normalize_menu_text(BTN_PRIORITY_CLEAR)),
+)
+async def msg_priority_clear(message: Message, state: FSMContext) -> None:
+    await state.update_data(priority_usernames=[])
+    await message.answer(
+        _format_priority_step_text([], note="🗑 ইউজারনেম তালিকা মুছে ফেলা হয়েছে।"),
+        parse_mode="HTML",
+        reply_markup=priority_usernames_reply_keyboard(count=0),
+    )
+
+
+@router.message(
+    GiveawayCreateStates.waiting_priority_usernames,
+    F.text.func(lambda t: (t or "").strip().startswith("✅ সম্পন্ন ও এগিয়ে যান")),
+)
+async def msg_priority_done(message: Message, state: FSMContext) -> None:
+    data = await state.get_data()
+    usernames: list[str] = list(data.get("priority_usernames", []))
+    if not usernames:
+        await message.answer(
+            "⚠️ আগে অন্তত একটি বৈধ @username যোগ করুন।",
+            reply_markup=priority_usernames_reply_keyboard(count=0),
+        )
+        return
+
+    await state.update_data(total_slots=len(usernames))
+    await state.set_state(GiveawayCreateStates.waiting_reward_amount)
+    await message.answer(
+        f"💵 <b>ধাপ ৪/৬ — রিওয়ার্ডের পরিমাণ ($)</b>\n\n"
+        f"মোড: <b>⭐ Priority ({len(usernames)} জন অনুমোদিত ইউজার)</b>\n"
+        f"প্রতি ইউজার কত <b>USD ($)</b> পাবেন তা লিখুন (দশমিক সাপোর্টেড, যেমন: <code>0.05</code>, <code>0.25</code>, <code>1.50</code>):",
+        parse_mode="HTML",
+        reply_markup=home_only_reply_keyboard(placeholder="USD পরিমাণ লিখুন (যেমন 0.25)..."),
     )
 
 
@@ -447,38 +443,7 @@ async def msg_priority_usernames(message: Message, state: FSMContext) -> None:
     await message.answer(
         _format_priority_step_text(updated, note="\n".join(notes)),
         parse_mode="HTML",
-        reply_markup=priority_usernames_keyboard(count=len(updated)),
-    )
-
-
-@router.callback_query(GiveawayCreateStates.waiting_priority_usernames, F.data == "gw_create:priority_clear")
-async def cb_priority_clear(callback: CallbackQuery, state: FSMContext) -> None:
-    await state.update_data(priority_usernames=[])
-    await callback.answer("ইউজারনেম তালিকা মুছে ফেলা হয়েছে।")
-    await callback.message.edit_text(  # type: ignore[union-attr]
-        _format_priority_step_text([]),
-        parse_mode="HTML",
-        reply_markup=priority_usernames_keyboard(count=0),
-    )
-
-
-@router.callback_query(GiveawayCreateStates.waiting_priority_usernames, F.data == "gw_create:priority_done")
-async def cb_priority_done(callback: CallbackQuery, state: FSMContext) -> None:
-    data = await state.get_data()
-    usernames: list[str] = list(data.get("priority_usernames", []))
-    if not usernames:
-        await callback.answer("আগে অন্তত একটি বৈধ @username যোগ করুন।", show_alert=True)
-        return
-
-    await callback.answer()
-    await state.update_data(total_slots=len(usernames))
-    await state.set_state(GiveawayCreateStates.waiting_reward_amount)
-    await callback.message.edit_text(  # type: ignore[union-attr]
-        f"💵 <b>ধাপ ৪/৬ — রিওয়ার্ডের পরিমাণ ($)</b>\n\n"
-        f"মোড: <b>⭐ Priority ({len(usernames)} জন অনুমোদিত ইউজার)</b>\n"
-        f"প্রতি ইউজার কত <b>USD ($)</b> পাবেন তা লিখুন (দশমিক সাপোর্টেড, যেমন: <code>0.05</code>, <code>0.25</code>, <code>1.50</code>):",
-        parse_mode="HTML",
-        reply_markup=cancel_to_home_keyboard(),
+        reply_markup=priority_usernames_reply_keyboard(count=len(updated)),
     )
 
 
@@ -506,7 +471,7 @@ async def msg_reward_amount(
         await message.answer(
             f"❌ {escape(str(exc))}",
             parse_mode="HTML",
-            reply_markup=cancel_to_home_keyboard(),
+            reply_markup=home_only_reply_keyboard(placeholder="USD পরিমাণ লিখুন..."),
         )
         return
 
@@ -523,16 +488,19 @@ async def msg_reward_amount(
     await message.answer(
         _format_prelaunch_summary(updated_data, admin.wallet_address),
         parse_mode="HTML",
-        reply_markup=prelaunch_balance_keyboard(),
+        reply_markup=prelaunch_balance_reply_keyboard(),
     )
 
 
 # ------------------------------------------------------------------
 # Step 5 & 6: Final Pre-Launch Balance Check (USDT + BNB Gas) & Launch
 # ------------------------------------------------------------------
-@router.callback_query(GiveawayCreateStates.waiting_balance_check, F.data == "gw_create:check_balance")
-async def cb_check_prelaunch_balance(
-    callback: CallbackQuery,
+@router.message(
+    GiveawayCreateStates.waiting_balance_check,
+    F.text.func(lambda t: normalize_menu_text(t) == normalize_menu_text(BTN_PRELAUNCH_CHECK)),
+)
+async def msg_check_prelaunch_balance(
+    message: Message,
     bot: Bot,
     admin: Admin | None,
     repo: GiveawayRepository,
@@ -540,20 +508,24 @@ async def cb_check_prelaunch_balance(
     state: FSMContext,
 ) -> None:
     if not admin or not admin.is_wallet_connected or not admin.wallet_address:
-        await callback.answer("⛔ ওয়ালেট কানেক্টেড নেই।", show_alert=True)
         await state.clear()
+        await message.answer(
+            "⛔ ওয়ালেট কানেক্টেড নেই।",
+            reply_markup=admin_bottom_menu_keyboard(
+                is_owner=bool(admin and admin.role == "OWNER"),
+                is_wallet_connected=False,
+            ),
+        )
         return
 
     launch_lock = _get_admin_launch_lock(admin.id)
     if launch_lock.locked():
-        await callback.answer("⏳ ব্যালেন্স যাচাই চলছে, অনুগ্রহ করে অপেক্ষা করুন...", show_alert=False)
+        await message.answer("⏳ ব্যালেন্স যাচাই চলছে, অনুগ্রহ করে অপেক্ষা করুন...")
         return
 
     async with launch_lock:
-        # Re-verify FSM state inside lock in case a concurrent click already launched
         current_state = await state.get_state()
         if current_state != GiveawayCreateStates.waiting_balance_check.state:
-            await callback.answer("ইতিমধ্যে সম্পন্ন হয়েছে।")
             return
 
         data = await state.get_data()
@@ -561,7 +533,6 @@ async def cb_check_prelaunch_balance(
         reward = Decimal(str(data["reward_amount_usd"]))
         total_required = reward * slots
 
-        await callback.answer("লাইভ BSC USDT ও BNB ব্যালেন্স যাচাই হচ্ছে...")
         try:
             report = await bsc_service.check_wallet_readiness(
                 wallet_address=admin.wallet_address,
@@ -569,29 +540,27 @@ async def cb_check_prelaunch_balance(
                 slots_count=slots,
             )
         except Exception as exc:
-            await callback.message.answer(  # type: ignore[union-attr]
+            await message.answer(
                 f"❌ এই মুহূর্তে BSC ব্যালেন্স যাচাই করা যায়নি: <code>{escape(str(exc))}</code>\n"
                 f"কিছুক্ষণ পর আবার চেষ্টা করুন।",
                 parse_mode="HTML",
-                reply_markup=prelaunch_balance_keyboard(),
+                reply_markup=prelaunch_balance_reply_keyboard(),
             )
             return
 
         if not report.is_sufficient:
-            # Block launch and show exact shortfall
             text = (
                 _format_prelaunch_summary(data, admin.wallet_address)
                 + "\n\n"
                 + format_balance_report(report, heading="💰 লঞ্চের আগে BSC ব্যালেন্স চেক")
             )
-            await safe_edit_or_send(
-                callback.message,  # type: ignore[arg-type]
+            await message.answer(
                 text,
-                reply_markup=prelaunch_balance_keyboard(),
+                parse_mode="HTML",
+                reply_markup=prelaunch_balance_reply_keyboard(),
             )
             return
 
-        # Funds verified! Persist ACTIVE giveaway in Supabase
         clean_channels = [
             {
                 "chat_id": c["chat_id"],
@@ -602,9 +571,10 @@ async def cb_check_prelaunch_balance(
             for c in data.get("channels", [])
         ]
 
+        creator_tg = admin.telegram_user_id or (message.from_user.id if message.from_user else 0)
         gw = await repo.create_giveaway(
             creator_admin_id=admin.id,
-            creator_telegram_id=admin.telegram_user_id or callback.from_user.id,
+            creator_telegram_id=creator_tg,
             title=data.get("title", f"{format_usd(reward)} USDT Giveaway"),
             mode=data["mode"],
             reward_amount_usd=reward,
@@ -615,24 +585,26 @@ async def cb_check_prelaunch_balance(
         await state.clear()
 
         bot_username = await repo.cache.get_bot_username(bot)
-        share_link = build_giveaway_deep_link(bot_username, gw.public_code)
         share_post = format_giveaway_share_post(gw, bot_username)
-
-        await safe_edit_or_send(
-            callback.message,  # type: ignore[arg-type]
-            f"🚀 <b>ধাপ ৬/৬ — গিভঅ্যাওয়ে #{gw.id} এখন লাইভ!</b>\n\n"
-            + format_balance_report(report, heading="✅ যাচাইকৃত BSC পে-আউট ব্যালেন্স"),
-            reply_markup=launched_giveaway_keyboard(gw.id, share_link),
+        bottom_kb = admin_bottom_menu_keyboard(
+            is_owner=(admin.role == "OWNER"),
+            is_wallet_connected=admin.is_wallet_connected,
         )
 
-        # Send a clean ready-to-forward giveaway post right below (inline claim button, no raw URL at bottom)
-        await callback.message.answer(  # type: ignore[union-attr]
+        await message.answer(
+            f"🚀 <b>ধাপ ৬/৬ — গিভঅ্যাওয়ে #{gw.id} এখন লাইভ!</b>\n\n"
+            + format_balance_report(report, heading="✅ যাচাইকৃত BSC পে-আউট ব্যালেন্স"),
+            parse_mode="HTML",
+            reply_markup=bottom_kb,
+        )
+
+        # Clean ready-to-forward giveaway post right below (zero inline buttons, no raw URL at bottom)
+        await message.answer(
             "👇 <b>চ্যানেলে ফরওয়ার্ড করার জন্য রেডি পোস্ট:</b>",
             parse_mode="HTML",
         )
-        await callback.message.answer(  # type: ignore[union-attr]
+        await message.answer(
             share_post,
             parse_mode="HTML",
             disable_web_page_preview=True,
-            reply_markup=giveaway_share_post_keyboard(gw, share_link),
         )

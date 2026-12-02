@@ -9,11 +9,11 @@ from html import escape
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import Message
 
 from blockchain.baw_service import BawWalletService
 from blockchain.bsc_service import BSCService
-from bot.formatters import format_usd, safe_edit_or_send, short_address
+from bot.formatters import format_usd, short_address
 from bot.handlers.giveaway_create import _format_channels_step_text
 from bot.handlers.owner import _format_admins_panel
 from bot.handlers.user_claim import open_giveaway_for_user
@@ -21,6 +21,7 @@ from bot.handlers.wallet import cancel_active_pairing, send_wallet_connect_qr_an
 from bot.keyboards import (
     BTN_ADD_EVENT_BANNER,
     BTN_AGENT_WALLET,
+    BTN_BANNER_CLEAR,
     BTN_CONNECT_WALLET,
     BTN_CREATE_GIVEAWAY,
     BTN_GIVEAWAY_CONTROL,
@@ -29,16 +30,21 @@ from bot.keyboards import (
     BTN_MANAGE_ADMINS,
     BTN_MY_CLAIMS,
     admin_bottom_menu_keyboard,
-    admin_home_keyboard,
-    create_channels_keyboard,
-    event_banner_keyboard,
-    giveaway_list_keyboard,
+    create_channels_reply_keyboard,
+    event_banner_reply_keyboard,
+    giveaway_list_reply_keyboard,
     normalize_menu_text,
-    owner_admins_keyboard,
+    owner_admins_reply_keyboard,
     user_bottom_menu_keyboard,
-    wallet_connected_keyboard,
+    wallet_connected_reply_keyboard,
 )
-from bot.states import AdminBannerStates, GiveawayCreateStates, WalletConnectStates
+from bot.states import (
+    AdminBannerStates,
+    GiveawayControlStates,
+    GiveawayCreateStates,
+    OwnerManageStates,
+    WalletConnectStates,
+)
 from bot.validators import validate_public_image_url
 from config import Settings
 from database.models import Admin
@@ -218,19 +224,12 @@ async def cmd_start(
     if payload.startswith("gw_"):
         public_code = payload[3:].strip()
         if public_code:
-            bottom_kb = (
-                admin_bottom_menu_keyboard(
-                    is_owner=(admin.role == "OWNER"),
-                    is_wallet_connected=admin.is_wallet_connected,
-                )
-                if admin is not None
-                else user_bottom_menu_keyboard()
-            )
-            await message.answer("🎁 গিভঅ্যাওয়ে লোড হচ্ছে...", reply_markup=bottom_kb)
             await open_giveaway_for_user(
                 message=message,
                 bot=bot,
+                admin=admin,
                 repo=repo,
+                state=state,
                 public_code=public_code,
             )
             return
@@ -313,7 +312,7 @@ async def msg_btn_create_giveaway(
     await message.answer(
         _format_channels_step_text([]),
         parse_mode="HTML",
-        reply_markup=create_channels_keyboard(has_channels=False, all_verified=False),
+        reply_markup=create_channels_reply_keyboard(has_channels=False, all_verified=False),
     )
 
 
@@ -335,16 +334,19 @@ async def msg_btn_giveaway_control(
         return
 
     giveaways = await repo.list_admin_giveaways(admin.id, include_finished=False)
+    await state.set_state(GiveawayControlStates.browsing_list)
+    await state.update_data(ctrl_include_finished=False)
+
     heading = "📊 <b>গিভঅ্যাওয়ে কন্ট্রোল — চলমান ও পজড</b>"
     if not giveaways:
-        text = f"{heading}\n\n<i>বর্তমানে কোনো চলমান বা পজড গিভঅ্যাওয়ে নেই। নতুন গিভঅ্যাওয়ে তৈরি করতে নিচের ➕ বাটনে ট্যাপ করুন।</i>"
+        text = f"{heading}\n\n<i>বর্তমানে কোনো চলমান বা পজড গিভঅ্যাওয়ে নেই। নতুন গিভঅ্যাওয়ে তৈরি করতে মূল মেনু থেকে ➕ বাটনে ট্যাপ করুন।</i>"
     else:
-        text = f"{heading}\n\nলাইভ স্ট্যাটাস, স্লট/ইউজারনেম যোগ, পজ/রিজিউম বা ডিলিট করতে নিচের যেকোনো গিভঅ্যাওয়ে নির্বাচন করুন:"
+        text = f"{heading}\n\nলাইভ স্ট্যাটাস, ক্লেইম তালিকা, স্লট/ইউজারনেম যোগ, পজ/রিজিউম বা ডিলিট করতে নিচের মেনু থেকে একটি গিভঅ্যাওয়ে নির্বাচন করুন:"
 
     await message.answer(
         text,
         parse_mode="HTML",
-        reply_markup=giveaway_list_keyboard(giveaways, include_finished=False),
+        reply_markup=giveaway_list_reply_keyboard(giveaways, include_finished=False),
     )
 
 
@@ -381,6 +383,7 @@ async def msg_btn_wallet(
         )
         return
 
+    await state.set_state(WalletConnectStates.viewing_wallet)
     extra_id = (
         f"🆔 <b>এজেন্ট আইডি:</b> <code>{escape(admin.owner_wallet_address)}</code>\n"
         if admin.owner_wallet_address and admin.owner_wallet_address != admin.wallet_address
@@ -397,7 +400,7 @@ async def msg_btn_wallet(
     await message.answer(
         text,
         parse_mode="HTML",
-        reply_markup=wallet_connected_keyboard(),
+        reply_markup=wallet_connected_reply_keyboard(),
     )
 
 
@@ -427,50 +430,30 @@ async def msg_btn_event_banner(
         _format_event_banner_prompt(current_url),
         parse_mode="HTML",
         disable_web_page_preview=True,
-        reply_markup=event_banner_keyboard(has_banner=bool(current_url)),
+        reply_markup=event_banner_reply_keyboard(has_banner=bool(current_url)),
     )
 
 
-@router.callback_query(F.data == "admin:event_banner")
-async def cb_event_banner_prompt(
-    callback: CallbackQuery,
-    admin: Admin | None,
-    repo: GiveawayRepository,
-    state: FSMContext,
-) -> None:
-    if not admin:
-        await callback.answer("⛔ অ্যাডমিন পারমিশন প্রয়োজন।", show_alert=True)
-        return
-
-    await callback.answer()
-    current_url = await repo.get_event_banner_url(use_cache=False)
-    await state.set_state(AdminBannerStates.waiting_banner_url)
-    await safe_edit_or_send(
-        callback.message,  # type: ignore[arg-type]
-        _format_event_banner_prompt(current_url),
-        reply_markup=event_banner_keyboard(has_banner=bool(current_url)),
-        disable_web_page_preview=True,
-    )
-
-
-@router.callback_query(F.data == "admin:event_banner:clear")
-async def cb_event_banner_clear(
-    callback: CallbackQuery,
+@router.message(
+    AdminBannerStates.waiting_banner_url,
+    F.text.func(lambda t: normalize_menu_text(t) == normalize_menu_text(BTN_BANNER_CLEAR)),
+)
+async def msg_clear_event_banner(
+    message: Message,
     admin: Admin | None,
     repo: GiveawayRepository,
     state: FSMContext,
 ) -> None:
     await state.clear()
     if not admin:
-        await callback.answer("⛔ অ্যাডমিন পারমিশন প্রয়োজন।", show_alert=True)
         return
 
-    await repo.set_event_banner_url(None, updated_by=callback.from_user.id)
-    await callback.answer("✅ ইভেন্ট ব্যানার মুছে ফেলা হয়েছে।")
-    await safe_edit_or_send(
-        callback.message,  # type: ignore[arg-type]
+    user_id = message.from_user.id if message.from_user else None
+    await repo.set_event_banner_url(None, updated_by=user_id)
+    await message.answer(
         "🗑 <b>ইভেন্ট ব্যানার মুছে ফেলা হয়েছে।</b>\nএখন <code>/start</code> এ সাধারণ টেক্সট স্বাগত মেসেজ দেখাবে।",
-        reply_markup=admin_home_keyboard(
+        parse_mode="HTML",
+        reply_markup=admin_bottom_menu_keyboard(
             is_owner=(admin.role == "OWNER"),
             is_wallet_connected=admin.is_wallet_connected,
         ),
@@ -495,7 +478,7 @@ async def msg_save_event_banner_url(
         await message.answer(
             f"❌ {escape(str(exc))}",
             parse_mode="HTML",
-            reply_markup=event_banner_keyboard(has_banner=bool(current_url)),
+            reply_markup=event_banner_reply_keyboard(has_banner=bool(current_url)),
         )
         return
 
@@ -546,16 +529,18 @@ async def msg_btn_manage_admins(
         return
 
     admins = await repo.list_active_admins()
+    await state.set_state(OwnerManageStates.managing_admins)
     await message.answer(
         _format_admins_panel(admins),
         parse_mode="HTML",
-        reply_markup=owner_admins_keyboard(admins),
+        reply_markup=owner_admins_reply_keyboard(admins),
     )
 
 
 @router.message(StateFilter("*"), F.text.func(lambda t: normalize_menu_text(t) in _MY_CLAIMS_LABELS))
 async def msg_btn_my_claims(
     message: Message,
+    admin: Admin | None,
     settings: Settings,
     repo: GiveawayRepository,
     state: FSMContext,
@@ -565,6 +550,15 @@ async def msg_btn_my_claims(
     if not user:
         return
 
+    bottom_kb = (
+        admin_bottom_menu_keyboard(
+            is_owner=(admin.role == "OWNER"),
+            is_wallet_connected=admin.is_wallet_connected,
+        )
+        if admin is not None
+        else user_bottom_menu_keyboard()
+    )
+
     claims = await repo.list_user_claims(user.id, limit=15)
     if not claims:
         await message.answer(
@@ -572,7 +566,7 @@ async def msg_btn_my_claims(
             "আপনি এখনও কোনো গিভঅ্যাওয়ে ক্লেইম করেননি।\n"
             "চ্যানেলে শেয়ার করা গিভঅ্যাওয়ে লিংকে ক্লিক করে অংশগ্রহণ করুন ও ক্লেইম করুন।",
             parse_mode="HTML",
-            reply_markup=user_bottom_menu_keyboard(),
+            reply_markup=bottom_kb,
         )
         return
 
@@ -603,63 +597,32 @@ async def msg_btn_my_claims(
         "\n".join(lines),
         parse_mode="HTML",
         disable_web_page_preview=True,
-        reply_markup=user_bottom_menu_keyboard(),
+        reply_markup=bottom_kb,
     )
 
 
 @router.message(StateFilter("*"), F.text.func(lambda t: normalize_menu_text(t) in _HOW_TO_CLAIM_LABELS))
 async def msg_btn_how_to_claim(
     message: Message,
+    admin: Admin | None,
     state: FSMContext,
 ) -> None:
     await state.clear()
+    bottom_kb = (
+        admin_bottom_menu_keyboard(
+            is_owner=(admin.role == "OWNER"),
+            is_wallet_connected=admin.is_wallet_connected,
+        )
+        if admin is not None
+        else user_bottom_menu_keyboard()
+    )
     await message.answer(
         "ℹ️ <b>কীভাবে BEP20 USDT ক্লেইম করবেন?</b>\n\n"
         "১️⃣ চ্যানেলে শেয়ার করা গিভঅ্যাওয়ে লিংকে ক্লিক করুন।\n"
-        "২️⃣ প্রয়োজনীয় চ্যানেলগুলোতে জয়েন করে <b>✅ চেক ও ভেরিফাই</b> বাটনে চাপুন।\n"
-        "৩️⃣ <b>🎁 এখনই ক্লেইম করুন</b> বাটনে ট্যাপ করে আপনার <b>BEP20 (BSC)</b> ওয়ালেট অ্যাড্রেস (<code>0x...</code>) পাঠান।\n"
+        "২️⃣ প্রয়োজনীয় চ্যানেলগুলোতে জয়েন করে নিচের <b>✅ চেক ও ভেরিফাই</b> বাটনে চাপুন।\n"
+        "৩️⃣ নিচের <b>🎁 এখনই ক্লেইম করুন</b> বাটনে ট্যাপ করে আপনার <b>BEP20 (BSC)</b> ওয়ালেট অ্যাড্রেস (<code>0x...</code>) পাঠান।\n"
         "৪️⃣ সাথে সাথে আপনার ওয়ালেটে <b>BEP20 USDT</b> চলে যাবে এবং BscScan প্রুফ পাবেন।\n\n"
         "⚠️ <i>প্রতিটি গিভঅ্যাওয়েতে এক অ্যাকাউন্ট ও এক ওয়ালেট থেকে একবারই ক্লেইম করা যাবে।</i>",
         parse_mode="HTML",
-        reply_markup=user_bottom_menu_keyboard(),
+        reply_markup=bottom_kb,
     )
-
-
-# ------------------------------------------------------------------
-# Inline Home Callbacks (Always-Available Homepage Return)
-# ------------------------------------------------------------------
-@router.callback_query(F.data == "user:home")
-async def cb_user_home(
-    callback: CallbackQuery,
-    admin: Admin | None,
-    repo: GiveawayRepository,
-    baw_service: BawWalletService,
-    state: FSMContext,
-) -> None:
-    await _cancel_wallet_pairing_if_active(admin=admin, repo=repo, baw_service=baw_service, state=state)
-    await state.clear()
-    await callback.answer()
-    await _send_home_screen(callback.message, admin)  # type: ignore[arg-type]
-
-
-@router.callback_query(F.data.in_({"admin:home", "admin:cancel"}))
-async def cb_admin_home(
-    callback: CallbackQuery,
-    admin: Admin | None,
-    repo: GiveawayRepository,
-    baw_service: BawWalletService,
-    state: FSMContext,
-) -> None:
-    await _cancel_wallet_pairing_if_active(admin=admin, repo=repo, baw_service=baw_service, state=state)
-    await state.clear()
-    if not admin:
-        await callback.answer("⛔ অ্যাডমিন পারমিশন প্রয়োজন।", show_alert=True)
-        return
-
-    await callback.answer()
-    text = _format_admin_home_text(admin)
-    kb = admin_home_keyboard(
-        is_owner=(admin.role == "OWNER"),
-        is_wallet_connected=admin.is_wallet_connected,
-    )
-    await safe_edit_or_send(callback.message, text, reply_markup=kb)  # type: ignore[arg-type]
