@@ -1,0 +1,26 @@
+# Telegram Bot Framework
+aiogram==3.15.0
+
+# FastAPI & ASGI Server (Railway / Render Webhook + Wallet Bridge)
+fastapi==0.115.6
+uvicorn[standard]==0.32.1
+pydantic==2.10.3
+
+# Supabase PostgreSQL Async Stack
+SQLAlchemy==2.0.36
+asyncpg==0.30.0
+
+# BNB Smart Chain (BSC) Web3 & Signatures
+web3==7.6.0
+eth-account==0.13.4
+
+# Security: AES-256-GCM / Fernet + Signed JWT Sessions
+cryptography==44.0.0
+PyJWT==2.10.1
+
+# Dynamic QR Code Generation for Wallet Connect
+qrcode[pil]==8.0
+Pillow==11.0.0
+
+# Environment Loader
+python-dotenv==1.0.1

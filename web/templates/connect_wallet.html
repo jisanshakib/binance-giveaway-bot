@@ -1,0 +1,824 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Binance Agent Wallet Connect — Giveaway Bot</title>
+  <script src="https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js"></script>
+  <script src="https://unpkg.com/@walletconnect/ethereum-provider@2.17.3/dist/index.umd.js"></script>
+  <style>
+    :root {
+      --bg: #0b0e11;
+      --card: #161a1e;
+      --card-2: #1e2329;
+      --border: #2b3139;
+      --gold: #f0b90b;
+      --gold-hover: #f8d12f;
+      --text: #eaecef;
+      --muted: #848e9c;
+      --green: #0ecb81;
+      --red: #f6465d;
+      --blue: #3b82f6;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: radial-gradient(circle at top, #181d25 0%, var(--bg) 60%);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 20px 14px 40px;
+    }
+    .container { width: 100%; max-width: 480px; }
+    .header { text-align: center; margin-bottom: 20px; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(240, 185, 11, 0.14);
+      border: 1px solid rgba(240, 185, 11, 0.35);
+      color: var(--gold);
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 10px;
+    }
+    h1 { font-size: 22px; font-weight: 700; margin-bottom: 6px; }
+    .subtitle { font-size: 13px; color: var(--muted); line-height: 1.5; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px;
+      margin-bottom: 14px;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+    }
+    .step-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    .step-title {
+      font-size: 15px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .step-num {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: var(--gold);
+      color: #0b0e11;
+      font-weight: 800;
+      font-size: 13px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .step-status { font-size: 12px; font-weight: 600; color: var(--muted); }
+    .step-status.done { color: var(--green); }
+    .step-status.err { color: var(--red); }
+    .meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; }
+    .meta-box {
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+    }
+    .meta-label { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+    .meta-value { font-size: 13px; font-weight: 600; word-break: break-all; }
+    .btn {
+      width: 100%;
+      border: none;
+      border-radius: 12px;
+      padding: 13px 16px;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.16s ease;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    .btn-primary { background: var(--gold); color: #0b0e11; }
+    .btn-primary:hover:not(:disabled) { background: var(--gold-hover); }
+    .btn-secondary { background: var(--card-2); color: var(--text); border: 1px solid var(--border); }
+    .btn-secondary:hover:not(:disabled) { border-color: var(--gold); }
+    .btn-success { background: var(--green); color: #0b0e11; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-stack { display: flex; flex-direction: column; gap: 10px; }
+    .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+    .tab {
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 10px;
+      padding: 9px 10px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      text-align: center;
+    }
+    .tab.active { border-color: var(--gold); color: var(--gold); background: rgba(240, 185, 11, 0.08); }
+    .input {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px 12px;
+      color: var(--text);
+      font-size: 13px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      margin-top: 6px;
+      outline: none;
+    }
+    .input:focus { border-color: var(--gold); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-all; }
+    .alert {
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-size: 13px;
+      line-height: 1.5;
+      margin-bottom: 14px;
+      display: none;
+    }
+    .alert.show { display: block; }
+    .alert-error { background: rgba(246, 70, 93, 0.12); border: 1px solid rgba(246, 70, 93, 0.4); color: #ff8a98; }
+    .alert-success { background: rgba(14, 203, 129, 0.12); border: 1px solid rgba(14, 203, 129, 0.4); color: #5ef2b6; }
+    .alert-info { background: rgba(59, 130, 246, 0.12); border: 1px solid rgba(59, 130, 246, 0.35); color: #93c5fd; }
+    .small-note { font-size: 12px; color: var(--muted); line-height: 1.5; margin-top: 8px; }
+    .copy-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+    .copy-box {
+      flex: 1;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      word-break: break-all;
+    }
+    .copy-btn {
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      color: var(--gold);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .sign-preview {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--muted);
+      white-space: pre-wrap;
+      word-break: break-all;
+      margin-bottom: 12px;
+      line-height: 1.45;
+    }
+    .hidden { display: none !important; }
+    .footer-note { text-align: center; font-size: 11px; color: var(--muted); margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="badge">⚡ BNB Smart Chain (Chain ID 56 / 0x38) • BEP20 USDT</div>
+      <h1>Binance Agent Wallet Connect</h1>
+      <p class="subtitle">
+        Single-use cryptographically signed bridge to bind an AES-256 encrypted BSC Agent Payout Wallet to your Telegram Admin account.
+      </p>
+    </div>
+
+    <div id="alertBox" class="alert"></div>
+
+    <!-- Verified Session Card -->
+    <div class="card" id="sessionCard">
+      <div class="step-header">
+        <div class="step-title">🛡️ Verified Single-Use Session</div>
+        <div id="sessionTimer" class="step-status">Validating...</div>
+      </div>
+      <div class="meta-grid">
+        <div class="meta-box">
+          <div class="meta-label">Telegram Admin</div>
+          <div id="tgAdminLabel" class="meta-value">—</div>
+        </div>
+        <div class="meta-box">
+          <div class="meta-label">Required Network</div>
+          <div id="chainLabel" class="meta-value">BSC Mainnet (56)</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Step 1: Connect Binance Web3 / WalletConnect / EIP-1193 -->
+    <div class="card" id="step1Card">
+      <div class="step-header">
+        <div class="step-title"><span class="step-num">1</span> Connect BSC Wallet</div>
+        <div id="step1Status" class="step-status">Pending</div>
+      </div>
+      <div class="btn-stack">
+        <button id="btnInjected" class="btn btn-primary" disabled>
+          🟡 Connect Binance Web3 / Browser Wallet
+        </button>
+        <button id="btnWalletConnect" class="btn btn-secondary" disabled>
+          🔗 Connect via WalletConnect v2 (QR / Mobile)
+        </button>
+        <button id="btnSwitchBsc" class="btn btn-primary hidden">
+          🔄 Switch Network to BNB Smart Chain (0x38)
+        </button>
+      </div>
+      <div id="connectedWalletBox" class="copy-row hidden">
+        <div id="connectedWalletAddr" class="copy-box"></div>
+      </div>
+      <p class="small-note">
+        Strictly enforces <b>BNB Smart Chain Mainnet (Chain ID 56 / 0x38)</b> before authorization.
+      </p>
+    </div>
+
+    <!-- Step 2: Configure Dedicated Agent Payout Wallet -->
+    <div class="card" id="step2Card">
+      <div class="step-header">
+        <div class="step-title"><span class="step-num">2</span> Agent Payout Signer</div>
+        <div id="step2Status" class="step-status">Waiting for Step 1</div>
+      </div>
+
+      <div class="tabs">
+        <div id="tabAuto" class="tab active">✨ Auto-Generate Agent</div>
+        <div id="tabImport" class="tab">🔑 Bind Existing Agent Key</div>
+      </div>
+
+      <div id="panelAuto">
+        <p class="small-note" style="margin-top:0;">
+          A dedicated BSC Agent Payout Wallet is generated locally via WebCrypto CSPRNG. Your main Binance wallet stays untouched — only fund this Agent Wallet with your giveaway budget (BEP20 USDT + BNB gas).
+        </p>
+        <div class="copy-row">
+          <div id="autoAgentAddr" class="copy-box">Generating...</div>
+          <button type="button" id="btnCopyAutoAddr" class="copy-btn">Copy</button>
+        </div>
+        <div style="margin-top:10px; display:flex; gap:8px;">
+          <button type="button" id="btnRegenerate" class="btn btn-secondary" style="padding:9px; font-size:12px;">
+            🔄 Generate New Address
+          </button>
+          <button type="button" id="btnRevealKey" class="btn btn-secondary" style="padding:9px; font-size:12px;">
+            👁 Backup Key
+          </button>
+        </div>
+        <div id="backupKeyBox" class="copy-row hidden">
+          <div id="backupKeyValue" class="copy-box" style="color: var(--gold);"></div>
+          <button type="button" id="btnCopyBackupKey" class="copy-btn">Copy</button>
+        </div>
+      </div>
+
+      <div id="panelImport" class="hidden">
+        <p class="small-note" style="margin-top:0;">
+          Enter the private key of your <b>dedicated giveaway hot wallet</b> over this encrypted HTTPS bridge (never paste keys in Telegram chat). Encrypted with AES-256-GCM at rest.
+        </p>
+        <input
+          id="importKeyInput"
+          type="password"
+          class="input"
+          placeholder="0x... (64 hex chars dedicated BSC agent private key)"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <div id="importDerivedBox" class="small-note" style="color: var(--green);"></div>
+      </div>
+    </div>
+
+    <!-- Step 3: Explicit Human-Readable EIP-191 Personal Sign Authorization -->
+    <div class="card" id="step3Card">
+      <div class="step-header">
+        <div class="step-title"><span class="step-num">3</span> Sign &amp; Authorize Binding</div>
+        <div id="step3Status" class="step-status">Locked</div>
+      </div>
+      <p class="small-note" style="margin-top:0; margin-bottom:10px;">
+        Sign this gasless <b>EIP-191 (personal_sign)</b> message with your connected Binance Web3 Wallet. Our server cryptographically recovers your wallet signature and verifies live BSC RPC &amp; BEP20 USDT connectivity.
+      </p>
+      <div id="signPreview" class="sign-preview hidden"></div>
+      <button id="btnAuthorize" class="btn btn-success" disabled>
+        ✅ Sign Authorization &amp; Connect to Telegram
+      </button>
+    </div>
+
+    <!-- Post-Connection Verified Result -->
+    <div class="card hidden" id="successCard">
+      <div class="step-header">
+        <div class="step-title" style="color: var(--green);">🎉 Agent Wallet Connected &amp; Verified!</div>
+      </div>
+      <p class="small-note" style="margin-top:0; color: var(--text);">
+        Instant confirmation has been sent to Telegram and this one-time session link is now permanently invalidated.
+      </p>
+      <div class="meta-grid" style="margin-top:12px;">
+        <div class="meta-box">
+          <div class="meta-label">Verified BEP20 USDT</div>
+          <div id="finalUsdtBal" class="meta-value" style="color: var(--green);">—</div>
+        </div>
+        <div class="meta-box">
+          <div class="meta-label">Verified BNB (Gas)</div>
+          <div id="finalBnbBal" class="meta-value">—</div>
+        </div>
+      </div>
+      <div class="copy-row" style="margin-top:12px;">
+        <div id="finalAgentAddr" class="copy-box"></div>
+        <button type="button" id="btnCopyFinal" class="copy-btn">Copy</button>
+      </div>
+      <p class="small-note">
+        Deposit BEP20 USDT + BNB gas to the address above, then close this page and return to Telegram.
+      </p>
+    </div>
+
+    <div class="footer-note">
+      AES-256-GCM Encrypted • Official BSC USDT: <span class="mono">__USDT_CONTRACT_ADDRESS__</span>
+    </div>
+  </div>
+
+  <script>
+    const CONFIG = {
+      walletConnectProjectId: "__WALLETCONNECT_PROJECT_ID__",
+      bscChainId: Number("__BSC_CHAIN_ID__") || 56,
+      bscChainHex: "0x" + (Number("__BSC_CHAIN_ID__") || 56).toString(16),
+      usdtContract: "__USDT_CONTRACT_ADDRESS__",
+      bscscanUrl: "__BSCSCAN_BASE_URL__"
+    };
+
+    // Extract token into memory and immediately scrub it from browser address bar & history
+    const rawParams = new URLSearchParams(window.location.search);
+    const extractedToken = rawParams.get("token") || "";
+    if (extractedToken && window.history && window.history.replaceState) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+
+    const state = {
+      token: extractedToken,
+      session: null,
+      provider: null,
+      ownerWallet: null,
+      chainVerified: false,
+      mode: "auto",
+      autoWallet: null,
+      importedKey: null,
+      importedAddress: null,
+      discoveredProviders: [],
+      expired: false
+    };
+
+    // EIP-6963 multi-wallet discovery (Binance Web3 Wallet, MetaMask, Trust Wallet, OKX, etc.)
+    window.addEventListener("eip6963:announceProvider", (event) => {
+      if (event.detail && event.detail.provider) {
+        state.discoveredProviders.push(event.detail);
+      }
+    });
+    window.dispatchEvent(new Event("eip6963:requestProvider"));
+
+    const el = (id) => document.getElementById(id);
+
+    function showAlert(type, text) {
+      const box = el("alertBox");
+      box.className = `alert show alert-${type}`;
+      box.textContent = text;
+    }
+    function clearAlert() {
+      el("alertBox").className = "alert";
+    }
+
+    function generateFreshAgentWallet() {
+      const w = ethers.Wallet.createRandom();
+      state.autoWallet = { address: w.address, privateKey: w.privateKey };
+      el("autoAgentAddr").textContent = w.address;
+      el("backupKeyValue").textContent = w.privateKey;
+      updateUiState();
+    }
+
+    function getActiveAgent() {
+      if (state.mode === "auto" && state.autoWallet) {
+        return { address: state.autoWallet.address, privateKey: state.autoWallet.privateKey };
+      }
+      if (state.mode === "import" && state.importedAddress && state.importedKey) {
+        return { address: state.importedAddress, privateKey: state.importedKey };
+      }
+      return null;
+    }
+
+    function buildPersonalSignMessage(ownerWallet, agentWallet) {
+      const s = state.session;
+      const unameDisplay = s.username ? `@${s.username}` : "N/A";
+      return [
+        "Binance Web3 Giveaway Bot — Agent Wallet Authorization",
+        `Admin ID: ${Number(s.telegram_admin_id)}`,
+        `Telegram Username: ${unameDisplay}`,
+        `Owner Wallet: ${ownerWallet}`,
+        `Agent Payout Wallet: ${agentWallet}`,
+        `Network: BNB Smart Chain (Chain ID: ${CONFIG.bscChainId})`,
+        `Nonce: ${s.nonce}`,
+        `Timestamp: ${s.issued_at_iso} (${Number(s.issued_at_unix)})`,
+        `Expires At: ${Number(s.expires_at_unix)}`
+      ].join("\n");
+    }
+
+    function updateUiState() {
+      const agent = getActiveAgent();
+      const ready = Boolean(!state.expired && state.session && state.ownerWallet && state.chainVerified && agent);
+      el("btnAuthorize").disabled = !ready;
+      el("step3Status").textContent = ready ? "Ready to sign" : (state.ownerWallet && !state.chainVerified ? "Wrong Network" : "Locked");
+      el("step3Status").className = ready ? "step-status done" : (state.ownerWallet && !state.chainVerified ? "step-status err" : "step-status");
+
+      if (state.ownerWallet && state.chainVerified) {
+        el("step2Status").textContent = agent ? "Configured ✓" : "Enter key";
+        el("step2Status").className = agent ? "step-status done" : "step-status";
+      }
+
+      if (ready) {
+        el("signPreview").textContent = buildPersonalSignMessage(state.ownerWallet, agent.address);
+        el("signPreview").classList.remove("hidden");
+      } else {
+        el("signPreview").classList.add("hidden");
+      }
+    }
+
+    async function loadSession() {
+      if (!state.token) {
+        showAlert("error", "Missing session token. Please open this page from the Telegram bot.");
+        el("sessionTimer").textContent = "Invalid";
+        return;
+      }
+      try {
+        // Use POST body so the signed JWT is never exposed in HTTP query logs
+        const res = await fetch("/api/wallet/session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: state.token })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.detail || "Unable to validate session.");
+        }
+        state.session = data;
+        el("tgAdminLabel").textContent = data.username ? `@${data.username} (${data.telegram_admin_id})` : `ID ${data.telegram_admin_id}`;
+        el("btnInjected").disabled = false;
+        el("btnWalletConnect").disabled = false;
+        startCountdown(data.expires_at_unix);
+        generateFreshAgentWallet();
+      } catch (err) {
+        showAlert("error", err.message);
+        el("sessionTimer").textContent = "Expired / Invalid";
+      }
+    }
+
+    function startCountdown(expiresUnix) {
+      const tick = () => {
+        const left = Math.max(0, expiresUnix - Math.floor(Date.now() / 1000));
+        const mins = Math.floor(left / 60);
+        const secs = left % 60;
+        el("sessionTimer").textContent = left > 0 ? `Expires in ${mins}m ${String(secs).padStart(2, "0")}s` : "Expired";
+        if (left === 0 && !state.expired) {
+          state.expired = true;
+          el("btnInjected").disabled = true;
+          el("btnWalletConnect").disabled = true;
+          el("btnAuthorize").disabled = true;
+          showAlert("error", "Session expired. Please request a fresh Connect Agent Wallet link in Telegram.");
+        }
+      };
+      tick();
+      setInterval(tick, 1000);
+    }
+
+    function pickBestInjectedProvider() {
+      const binance6963 = state.discoveredProviders.find((p) =>
+        (p.info?.name || "").toLowerCase().includes("binance")
+      );
+      if (binance6963) return binance6963.provider;
+      if (window.BinanceChain) return window.BinanceChain;
+      if (window.ethereum?.providers?.length) {
+        const binance = window.ethereum.providers.find((p) => p.isBinance || p.isBinanceWallet);
+        if (binance) return binance;
+        return window.ethereum.providers[0];
+      }
+      if (window.ethereum) return window.ethereum;
+      if (state.discoveredProviders.length > 0) return state.discoveredProviders[0].provider;
+      return null;
+    }
+
+    async function enforceBscChain(provider) {
+      const readChain = async () => {
+        const hex = await provider.request({ method: "eth_chainId" });
+        return typeof hex === "number" ? hex : parseInt(String(hex), 16);
+      };
+
+      let chainId = await readChain();
+      if (chainId !== CONFIG.bscChainId) {
+        try {
+          await provider.request({
+            method: "wallet_switchEthereumChain",
+            params: [{ chainId: CONFIG.bscChainHex }]
+          });
+        } catch (switchErr) {
+          if (switchErr && (switchErr.code === 4902 || switchErr.code === -32603)) {
+            await provider.request({
+              method: "wallet_addEthereumChain",
+              params: [{
+                chainId: CONFIG.bscChainHex,
+                chainName: "BNB Smart Chain Mainnet",
+                nativeCurrency: { name: "BNB", symbol: "BNB", decimals: 18 },
+                rpcUrls: ["https://bsc-dataseed.binance.org/"],
+                blockExplorerUrls: ["https://bscscan.com"]
+              }]
+            });
+          } else {
+            throw switchErr;
+          }
+        }
+        chainId = await readChain();
+      }
+
+      if (chainId !== CONFIG.bscChainId) {
+        state.chainVerified = false;
+        el("btnSwitchBsc").classList.remove("hidden");
+        el("step1Status").textContent = `Wrong Chain (${chainId})`;
+        el("step1Status").className = "step-status err";
+        el("chainLabel").textContent = `Wrong Chain (${chainId})`;
+        throw new Error(`Wallet must be on BNB Smart Chain (Chain ID ${CONFIG.bscChainId} / ${CONFIG.bscChainHex}). Currently on Chain ID ${chainId}.`);
+      }
+
+      state.chainVerified = true;
+      el("btnSwitchBsc").classList.add("hidden");
+      el("step1Status").textContent = "BSC Connected ✓";
+      el("step1Status").className = "step-status done";
+      el("chainLabel").textContent = `BSC Mainnet (${CONFIG.bscChainId}) ✓`;
+    }
+
+    function attachProviderListeners(provider) {
+      if (!provider || typeof provider.on !== "function") return;
+      provider.on("chainChanged", (chainHex) => {
+        const parsed = typeof chainHex === "number" ? chainHex : parseInt(String(chainHex), 16);
+        if (parsed === CONFIG.bscChainId) {
+          state.chainVerified = true;
+          el("btnSwitchBsc").classList.add("hidden");
+          el("step1Status").textContent = "BSC Connected ✓";
+          el("step1Status").className = "step-status done";
+          el("chainLabel").textContent = `BSC Mainnet (${CONFIG.bscChainId}) ✓`;
+          clearAlert();
+        } else {
+          state.chainVerified = false;
+          el("btnSwitchBsc").classList.remove("hidden");
+          el("step1Status").textContent = `Wrong Chain (${parsed})`;
+          el("step1Status").className = "step-status err";
+          el("chainLabel").textContent = `Wrong Chain (${parsed})`;
+          showAlert("error", `Network switched to Chain ID ${parsed}. Please switch back to BNB Smart Chain (56 / 0x38).`);
+        }
+        updateUiState();
+      });
+      provider.on("accountsChanged", (accounts) => {
+        if (!accounts || !accounts.length) {
+          state.ownerWallet = null;
+          state.chainVerified = false;
+          el("connectedWalletBox").classList.add("hidden");
+          el("step1Status").textContent = "Disconnected";
+          el("step1Status").className = "step-status err";
+        } else {
+          state.ownerWallet = ethers.getAddress(accounts[0]);
+          el("connectedWalletAddr").textContent = `Connected: ${state.ownerWallet}`;
+        }
+        updateUiState();
+      });
+    }
+
+    async function finalizeWalletConnected(provider, accounts) {
+      if (!accounts || !accounts.length) {
+        throw new Error("No wallet account selected.");
+      }
+      state.provider = provider;
+      state.ownerWallet = ethers.getAddress(accounts[0]);
+      el("connectedWalletBox").classList.remove("hidden");
+      el("connectedWalletAddr").textContent = `Connected: ${state.ownerWallet}`;
+      attachProviderListeners(provider);
+
+      await enforceBscChain(provider);
+      showAlert("info", "Wallet verified on BNB Smart Chain (Chain ID 56)! Review Step 2 and sign the authorization below.");
+      updateUiState();
+    }
+
+    el("btnSwitchBsc").addEventListener("click", async () => {
+      if (!state.provider) return;
+      clearAlert();
+      try {
+        await enforceBscChain(state.provider);
+        showAlert("info", "Switched to BNB Smart Chain (Chain ID 56)!");
+      } catch (err) {
+        showAlert("error", err.message || String(err));
+      }
+      updateUiState();
+    });
+
+    el("btnInjected").addEventListener("click", async () => {
+      clearAlert();
+      const provider = pickBestInjectedProvider();
+      if (!provider) {
+        showAlert(
+          "error",
+          "No injected wallet found. Open this link inside Binance Web3 Wallet / MetaMask / Trust Wallet browser, or tap WalletConnect v2 below."
+        );
+        return;
+      }
+      try {
+        const accounts = await provider.request({ method: "eth_requestAccounts" });
+        await finalizeWalletConnected(provider, accounts);
+      } catch (err) {
+        showAlert("error", `Wallet connection failed: ${err.message || err}`);
+        updateUiState();
+      }
+    });
+
+    el("btnWalletConnect").addEventListener("click", async () => {
+      clearAlert();
+      if (!CONFIG.walletConnectProjectId) {
+        showAlert(
+          "error",
+          "WalletConnect Project ID is not configured on this server. Open this link directly inside Binance Web3 Wallet / Trust Wallet / MetaMask DApp browser, or set WALLETCONNECT_PROJECT_ID in .env."
+        );
+        return;
+      }
+      try {
+        const WC = window.WalletConnectEthereumProvider?.EthereumProvider || window["@walletconnect/ethereum-provider"]?.EthereumProvider;
+        if (!WC) {
+          throw new Error("WalletConnect v2 SDK failed to load.");
+        }
+        const wcProvider = await WC.init({
+          projectId: CONFIG.walletConnectProjectId,
+          chains: [CONFIG.bscChainId],
+          showQrModal: true,
+          rpcMap: { 56: "https://bsc-dataseed.binance.org/" },
+          metadata: {
+            name: "Binance Web3 Giveaway Bot",
+            description: "Authorize Agent Payout Wallet for Telegram Giveaways",
+            url: window.location.origin,
+            icons: ["https://bscscan.com/images/svg/brands/bnb.svg"]
+          }
+        });
+        await wcProvider.enable();
+        const accounts = await wcProvider.request({ method: "eth_accounts" });
+        await finalizeWalletConnected(wcProvider, accounts);
+      } catch (err) {
+        showAlert("error", `WalletConnect error: ${err.message || err}`);
+        updateUiState();
+      }
+    });
+
+    // Step 2 Tabs
+    el("tabAuto").addEventListener("click", () => {
+      state.mode = "auto";
+      el("tabAuto").classList.add("active");
+      el("tabImport").classList.remove("active");
+      el("panelAuto").classList.remove("hidden");
+      el("panelImport").classList.add("hidden");
+      updateUiState();
+    });
+
+    el("tabImport").addEventListener("click", () => {
+      state.mode = "import";
+      el("tabImport").classList.add("active");
+      el("tabAuto").classList.remove("active");
+      el("panelImport").classList.remove("hidden");
+      el("panelAuto").classList.add("hidden");
+      updateUiState();
+    });
+
+    el("btnRegenerate").addEventListener("click", () => generateFreshAgentWallet());
+    el("btnRevealKey").addEventListener("click", () => el("backupKeyBox").classList.toggle("hidden"));
+
+    el("importKeyInput").addEventListener("input", (e) => {
+      const raw = e.target.value.trim();
+      const out = el("importDerivedBox");
+      state.importedKey = null;
+      state.importedAddress = null;
+      if (!raw) {
+        out.textContent = "";
+        updateUiState();
+        return;
+      }
+      try {
+        const normalized = raw.startsWith("0x") ? raw : "0x" + raw;
+        const w = new ethers.Wallet(normalized);
+        state.importedKey = normalized;
+        state.importedAddress = w.address;
+        out.style.color = "var(--green)";
+        out.textContent = `✓ Valid BSC Wallet: ${w.address}`;
+      } catch {
+        out.style.color = "var(--red)";
+        out.textContent = "✗ Invalid 64-character hex private key.";
+      }
+      updateUiState();
+    });
+
+    async function copyText(text, btn) {
+      try {
+        await navigator.clipboard.writeText(text);
+        const orig = btn.textContent;
+        btn.textContent = "Copied!";
+        setTimeout(() => (btn.textContent = orig), 1500);
+      } catch {
+        showAlert("info", "Copy failed — please copy manually.");
+      }
+    }
+
+    el("btnCopyAutoAddr").addEventListener("click", (e) => copyText(el("autoAgentAddr").textContent, e.target));
+    el("btnCopyBackupKey").addEventListener("click", (e) => copyText(el("backupKeyValue").textContent, e.target));
+    el("btnCopyFinal").addEventListener("click", (e) => copyText(el("finalAgentAddr").textContent, e.target));
+
+    // Step 3: Enforce Chain ID 56 -> Request Explicit EIP-191 personal_sign -> Submit to FastAPI
+    el("btnAuthorize").addEventListener("click", async () => {
+      clearAlert();
+      const agent = getActiveAgent();
+      if (!state.session || !state.provider || !state.ownerWallet || !agent) {
+        showAlert("error", "Please complete Steps 1 and 2 first.");
+        return;
+      }
+
+      const btn = el("btnAuthorize");
+      btn.disabled = true;
+      btn.textContent = "⏳ Verifying BSC network...";
+
+      try {
+        await enforceBscChain(state.provider);
+
+        btn.textContent = "✍️ Waiting for EIP-191 wallet signature...";
+        const plainMsg = buildPersonalSignMessage(state.ownerWallet, agent.address);
+        // Hex-encode UTF-8 message for maximum compatibility across Binance Web3 Wallet, MetaMask & WalletConnect
+        const hexMsg = ethers.hexlify(ethers.toUtf8Bytes(plainMsg));
+
+        let signature;
+        try {
+          signature = await state.provider.request({
+            method: "personal_sign",
+            params: [hexMsg, state.ownerWallet]
+          });
+        } catch (signErr) {
+          if (signErr && signErr.code === 4001) {
+            throw new Error("Signature rejected in wallet.");
+          }
+          // Fallback to plain string param for providers expecting raw UTF-8 string
+          signature = await state.provider.request({
+            method: "personal_sign",
+            params: [plainMsg, state.ownerWallet]
+          });
+        }
+
+        btn.textContent = "🔐 Verifying signature & live BSC RPC...";
+
+        const res = await fetch("/api/wallet/authorize", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            token: state.token,
+            owner_wallet: state.ownerWallet,
+            agent_wallet: agent.address,
+            agent_private_key: agent.privateKey,
+            signature,
+            signature_type: "personal_sign"
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.detail || "Authorization failed.");
+        }
+
+        // Wipe sensitive variables from browser memory after successful encrypted binding
+        state.token = "";
+        if (state.autoWallet) state.autoWallet.privateKey = "";
+        state.importedKey = null;
+        el("importKeyInput").value = "";
+        el("backupKeyValue").textContent = "";
+
+        showAlert("success", `✅ ${data.message}`);
+        el("step3Status").textContent = "Authorized ✓";
+        el("step3Status").className = "step-status done";
+        el("finalAgentAddr").textContent = data.agent_wallet;
+        el("finalUsdtBal").textContent = `$${Number(data.usdt_balance || 0).toFixed(2)} USDT`;
+        el("finalBnbBal").textContent = `${data.bnb_balance || "0.000000"} BNB`;
+        el("successCard").classList.remove("hidden");
+        el("step1Card").classList.add("hidden");
+        el("step2Card").classList.add("hidden");
+        el("step3Card").classList.add("hidden");
+      } catch (err) {
+        showAlert("error", err.message || String(err));
+        btn.disabled = false;
+        btn.textContent = "✅ Sign Authorization & Connect to Telegram";
+        updateUiState();
+      }
+    });
+
+    loadSession();
+  </script>
+</body>
+</html>

@@ -1,0 +1,177 @@
+"""Unified application entry point for Railway & Render (Webhook + Polling fallback + FastAPI Bridge)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import sys
+from contextlib import asynccontextmanager
+
+import uvicorn
+from aiogram.types import BotCommand
+from fastapi import FastAPI
+
+from blockchain.bsc_service import BSCService
+from bot.instance import create_bot_and_dispatcher
+from config import Settings, get_settings
+from database.repository import GiveawayRepository
+from database.session import DatabaseManager
+from blockchain.crypto import SecretCipher, SensitiveDataLogFilter
+from web.app import create_fastapi_app
+
+
+def configure_logging(level_name: str) -> None:
+    """Configure structured stdout logging with mandatory secret/token redaction across all loggers."""
+    logging.basicConfig(
+        level=getattr(logging, level_name, logging.INFO),
+        format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+        stream=sys.stdout,
+        force=True,
+    )
+    redactor = SensitiveDataLogFilter()
+    for logger_name in ("", "uvicorn", "uvicorn.access", "uvicorn.error", "aiogram", "httpx", "web3"):
+        target_logger = logging.getLogger(logger_name)
+        target_logger.addFilter(redactor)
+        for handler in target_logger.handlers:
+            handler.addFilter(redactor)
+
+
+async def _retry_async(label: str, coro_factory, *, attempts: int = 3, base_delay: float = 2.0):
+    """Retry transient startup calls (Supabase DNS / Telegram webhook rate limits) with backoff."""
+    logger = logging.getLogger("main")
+    last_exc: Exception | None = None
+    for idx in range(1, attempts + 1):
+        try:
+            return await coro_factory()
+        except Exception as exc:
+            last_exc = exc
+            if idx == attempts:
+                break
+            delay = base_delay * idx
+            logger.warning("%s failed (attempt %d/%d): %s — retrying in %.1fs", label, idx, attempts, exc, delay)
+            await asyncio.sleep(delay)
+    assert last_exc is not None
+    raise last_exc
+
+
+def build_application(settings: Settings | None = None) -> FastAPI:
+    """Wire together DB, BSC Web3 engine, aiogram Bot/Dispatcher, and FastAPI app."""
+    cfg = settings or get_settings()
+    configure_logging(cfg.log_level)
+    logger = logging.getLogger("main")
+
+    cipher = SecretCipher(cfg.master_encryption_key)
+    db_manager = DatabaseManager(cfg)
+    repo = GiveawayRepository(db_manager.session_factory)
+    bsc_service = BSCService(cfg, cipher)
+    bot, dp = create_bot_and_dispatcher(
+        settings=cfg,
+        repo=repo,
+        bsc_service=bsc_service,
+        cipher=cipher,
+    )
+
+    polling_task: asyncio.Task | None = None
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        nonlocal polling_task
+        logger.info("Starting Multi-Admin Binance Web3 Giveaway Bot (mode=%s)...", cfg.run_mode)
+
+        # 1. Verify/initialize database schema & seed Owner (with transient retry)
+        await _retry_async("Database init", db_manager.init_tables, attempts=3, base_delay=2.0)
+        await _retry_async(
+            "Owner bootstrap",
+            lambda: repo.ensure_owner(cfg.owner_id, cfg.owner_username or None),
+            attempts=3,
+            base_delay=1.5,
+        )
+
+        # 2. Register clean Telegram command menu
+        try:
+            await bot.set_my_commands(
+                [
+                    BotCommand(command="start", description="Start / Open Giveaway or Admin Panel"),
+                    BotCommand(command="admin", description="Open Admin Control Panel"),
+                    BotCommand(command="add_admin", description="Owner: Add Admin (@username)"),
+                    BotCommand(command="remove_admin", description="Owner: Remove Admin (@username)"),
+                ]
+            )
+        except Exception as exc:
+            logger.warning("Could not set bot commands: %s", exc)
+
+        # 3. Pre-verify BSC BEP20 USDT decimals() dynamically on startup
+        try:
+            decimals = await bsc_service.get_usdt_decimals()
+            logger.info("Confirmed BEP20 USDT decimals=%d on BSC Chain ID %d", decimals, cfg.bsc_chain_id)
+        except Exception as exc:
+            logger.warning("Startup BSC decimals check deferred (RPC temporarily unreachable): %s", exc)
+
+        # 4. Configure Telegram transport mode
+        if cfg.run_mode == "webhook":
+            webhook_url = cfg.webhook_url
+            logger.info("Setting Telegram Webhook -> %s", webhook_url)
+            await _retry_async(
+                "Telegram set_webhook",
+                lambda: bot.set_webhook(
+                    url=webhook_url,
+                    secret_token=cfg.webhook_secret,
+                    allowed_updates=dp.resolve_used_update_types(),
+                    drop_pending_updates=False,
+                ),
+                attempts=3,
+                base_delay=2.0,
+            )
+        else:
+            logger.info("Starting Telegram Polling mode alongside FastAPI Wallet Bridge & /health...")
+            await bot.delete_webhook(drop_pending_updates=False)
+            polling_task = asyncio.create_task(
+                dp.start_polling(
+                    bot,
+                    allowed_updates=dp.resolve_used_update_types(),
+                    handle_signals=False,
+                ),
+                name="aiogram-polling-loop",
+            )
+
+        try:
+            yield
+        finally:
+            logger.info("Shutting down application...")
+            if polling_task is not None and not polling_task.done():
+                polling_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await polling_task
+            await bot.session.close()
+            await db_manager.close()
+            logger.info("Shutdown complete.")
+
+    app = create_fastapi_app(
+        settings=cfg,
+        db_manager=db_manager,
+        repo=repo,
+        bsc_service=bsc_service,
+        cipher=cipher,
+        bot=bot,
+        dp=dp,
+        lifespan=lifespan,
+    )
+    return app
+
+
+def main() -> None:
+    cfg = get_settings()
+    app = build_application(cfg)
+    uvicorn.run(
+        app,
+        host=cfg.host,
+        port=cfg.port,
+        log_level=cfg.log_level.lower(),
+        proxy_headers=True,
+        forwarded_allow_ips="*",
+    )
+
+
+if __name__ == "__main__":
+    main()
