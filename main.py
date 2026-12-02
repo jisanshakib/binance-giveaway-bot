@@ -187,21 +187,48 @@ def build_application(settings: Settings | None = None) -> FastAPI:
             logger.warning("Startup BSC decimals check deferred (RPC temporarily unreachable): %s", exc)
 
         # 4. Configure Telegram transport mode concurrently with FastAPI
+        webhook_retry_task: asyncio.Task | None = None
         if cfg.run_mode == "webhook":
             webhook_url = cfg.webhook_url
             logger.info("Setting Telegram Webhook -> %s", webhook_url)
-            await _retry_async(
-                "Telegram set_webhook",
-                lambda: bot.set_webhook(
-                    url=webhook_url,
-                    secret_token=cfg.webhook_secret,
-                    allowed_updates=dp.resolve_used_update_types(),
-                    drop_pending_updates=False,
-                ),
-                attempts=3,
-                base_delay=2.0,
-            )
-            health_state.bot_running = True
+            try:
+                await _retry_async(
+                    "Telegram set_webhook",
+                    lambda: bot.set_webhook(
+                        url=webhook_url,
+                        secret_token=cfg.webhook_secret,
+                        allowed_updates=dp.resolve_used_update_types(),
+                        drop_pending_updates=False,
+                    ),
+                    attempts=3,
+                    base_delay=2.0,
+                )
+                health_state.bot_running = True
+            except Exception as wh_exc:
+                logger.error(
+                    "Initial set_webhook failed (%s); starting background retry so /health binds cleanly...",
+                    wh_exc,
+                )
+
+                async def _retry_webhook_loop() -> None:
+                    while True:
+                        await asyncio.sleep(10.0)
+                        try:
+                            await bot.set_webhook(
+                                url=webhook_url,
+                                secret_token=cfg.webhook_secret,
+                                allowed_updates=dp.resolve_used_update_types(),
+                                drop_pending_updates=False,
+                            )
+                            health_state.bot_running = True
+                            logger.info("Telegram Webhook registered successfully on retry -> %s", webhook_url)
+                            return
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as retry_exc:
+                            logger.warning("Background set_webhook retry failed: %s", retry_exc)
+
+                webhook_retry_task = asyncio.create_task(_retry_webhook_loop(), name="telegram-webhook-retry")
         else:
             logger.info("Starting resilient Telegram Polling supervisor alongside FastAPI /health & Wallet Bridge...")
             health_state.bot_running = True
@@ -215,10 +242,11 @@ def build_application(settings: Settings | None = None) -> FastAPI:
         finally:
             logger.info("Shutting down application...")
             health_state.bot_running = False
-            if polling_task is not None and not polling_task.done():
-                polling_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await polling_task
+            for bg_task in (polling_task, webhook_retry_task):
+                if bg_task is not None and not bg_task.done():
+                    bg_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await bg_task
             await bot.session.close()
             await db_manager.close()
             logger.info("Shutdown complete.")

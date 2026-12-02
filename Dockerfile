@@ -25,15 +25,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/*
 
-# Install @binance/agentic-wallet (baw) CLI into /opt/baw
+# Install @binance/agentic-wallet (baw) CLI into /opt/baw and ensure non-root read/exec permissions
 RUN mkdir -p /opt/baw && cd /opt/baw \
     && npm init -y >/dev/null 2>&1 \
     && npm install --omit=dev @binance/agentic-wallet@1.12.0 \
-    && npm cache clean --force
+    && npm cache clean --force \
+    && chmod -R a+rX /opt/baw \
+    && test -f "$BAW_BIN_PATH"
 
-# Install Python dependencies
+# Install Python dependencies and verify zero dependency conflicts at build time
 COPY requirements.txt .
-RUN pip install --upgrade pip && pip install -r requirements.txt
+RUN pip install --upgrade pip \
+    && pip install -r requirements.txt \
+    && pip check
 
 COPY . .
 
@@ -42,6 +46,9 @@ RUN useradd -m -u 10001 botuser \
     && mkdir -p /tmp/baw-sessions \
     && chown -R botuser:botuser /app /tmp/baw-sessions
 USER botuser
+
+# Sanity-check Node + baw CLI accessibility as non-root botuser
+RUN node --version && test -r "$BAW_BIN_PATH"
 
 EXPOSE 8000
 
