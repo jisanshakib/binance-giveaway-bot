@@ -560,6 +560,43 @@ class GiveawayRepository:
         self._cache.set(cache_key, rows, self._cache.GIVEAWAY_READ_TTL)
         return list(rows)
 
+    async def list_public_active_giveaways(self, *, limit: int = 10, use_cache: bool = True) -> list[Giveaway]:
+        """Return currently ACTIVE FCFS giveaways with remaining slots (short-TTL cached for bottom menu)."""
+        cache_key = f"gw:public:active:{limit}"
+        if use_cache:
+            cached = self._cache.get(cache_key)
+            if self._cache.is_hit(cached):
+                return list(cached)
+        async with self._session_factory() as session:
+            stmt = (
+                select(Giveaway)
+                .where(
+                    and_(
+                        Giveaway.status == "ACTIVE",
+                        Giveaway.mode == "FCFS",
+                        Giveaway.claimed_slots < Giveaway.total_slots,
+                    )
+                )
+                .order_by(Giveaway.created_at.desc())
+                .limit(limit)
+            )
+            res = await session.execute(stmt)
+            rows = list(res.scalars().all())
+        self._cache.set(cache_key, rows, self._cache.GIVEAWAY_READ_TTL)
+        return list(rows)
+
+    async def list_user_claims(self, user_id: int, *, limit: int = 15) -> list[Claim]:
+        """Return a user's own claim & payout history (scoped strictly to user_id)."""
+        async with self._session_factory() as session:
+            stmt = (
+                select(Claim)
+                .where(Claim.user_id == user_id)
+                .order_by(Claim.created_at.desc())
+                .limit(limit)
+            )
+            res = await session.execute(stmt)
+            return list(res.scalars().all())
+
     async def get_giveaway_analytics(
         self,
         giveaway_id: int,

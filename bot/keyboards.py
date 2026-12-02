@@ -1,13 +1,85 @@
-"""Strict InlineKeyboardMarkup builders for ALL Admin & User interactions (zero Reply Keyboards)."""
+"""Persistent bottom ReplyKeyboardMarkup menus + per-item InlineKeyboardMarkup builders."""
 
 from __future__ import annotations
 
 from typing import Sequence
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+)
 
-from bot.formatters import format_usd
+from bot.formatters import build_giveaway_deep_link, format_usd
 from database.models import Admin, Giveaway
+
+# ------------------------------------------------------------------
+# Persistent Bottom Reply Keyboard Labels (Exact + Normalized Matching)
+# ------------------------------------------------------------------
+BTN_CREATE_GIVEAWAY = "➕ Create Giveaway"
+BTN_GIVEAWAY_CONTROL = "📊 Giveaway Control"
+BTN_CONNECT_WALLET = "🔗 Connect Agent Wallet"
+BTN_AGENT_WALLET = "💼 Agent Wallet"
+BTN_MANAGE_ADMINS = "👥 Manage Admins"
+BTN_ACTIVE_GIVEAWAYS = "🎁 Active Giveaways"
+BTN_MY_CLAIMS = "📊 My Claims & Status"
+BTN_HOW_TO_CLAIM = "ℹ️ How to Claim"
+BTN_MAIN_MENU = "🏠 মূল মেনু"
+
+
+def normalize_menu_text(raw: str | None) -> str:
+    """Normalize bottom reply keyboard text for resilient matching."""
+    return " ".join((raw or "").strip().lower().split())
+
+
+def admin_bottom_menu_keyboard(*, is_owner: bool, is_wallet_connected: bool) -> ReplyKeyboardMarkup:
+    """Persistent stacked bottom menu for Owner & Admins (always visible below input box)."""
+    wallet_label = BTN_AGENT_WALLET if is_wallet_connected else BTN_CONNECT_WALLET
+    rows: list[list[KeyboardButton]] = [
+        [KeyboardButton(text=BTN_CREATE_GIVEAWAY)],
+        [
+            KeyboardButton(text=BTN_GIVEAWAY_CONTROL),
+            KeyboardButton(text=wallet_label),
+        ],
+    ]
+    if is_owner:
+        rows.append([KeyboardButton(text=BTN_MANAGE_ADMINS)])
+    rows.append([KeyboardButton(text=BTN_MAIN_MENU)])
+    return ReplyKeyboardMarkup(
+        keyboard=rows,
+        resize_keyboard=True,
+        is_persistent=True,
+        input_field_placeholder="Select an option from the menu below...",
+    )
+
+
+def user_bottom_menu_keyboard() -> ReplyKeyboardMarkup:
+    """Persistent stacked bottom menu for Regular Users (always visible below input box)."""
+    rows: list[list[KeyboardButton]] = [
+        [KeyboardButton(text=BTN_ACTIVE_GIVEAWAYS)],
+        [
+            KeyboardButton(text=BTN_MY_CLAIMS),
+            KeyboardButton(text=BTN_HOW_TO_CLAIM),
+        ],
+        [KeyboardButton(text=BTN_MAIN_MENU)],
+    ]
+    return ReplyKeyboardMarkup(
+        keyboard=rows,
+        resize_keyboard=True,
+        is_persistent=True,
+        input_field_placeholder="Choose an option from the menu below...",
+    )
+
+
+def public_giveaways_keyboard(giveaways: Sequence[Giveaway], bot_username: str) -> InlineKeyboardMarkup:
+    """Per-item clickable claim links for live public FCFS giveaways."""
+    rows: list[list[InlineKeyboardButton]] = []
+    for gw in giveaways:
+        link = build_giveaway_deep_link(bot_username, gw.public_code)
+        label = f"🎁 {gw.title[:22]} — {format_usd(gw.reward_amount_usd)} ({gw.remaining_slots} left)"
+        rows.append([InlineKeyboardButton(text=label, url=link)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def admin_home_keyboard(*, is_owner: bool, is_wallet_connected: bool) -> InlineKeyboardMarkup:

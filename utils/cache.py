@@ -190,6 +190,7 @@ class BotCache:
             removed += self.store.invalidate_prefix("gw:code:")
         if creator_admin_id is None and giveaway_id is not None:
             removed += self.store.invalidate_prefix("gw:list:")
+        removed += self.store.invalidate_prefix("gw:public:")
         return removed
 
     def invalidate_all_giveaways(self) -> int:

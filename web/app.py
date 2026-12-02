@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from blockchain.bsc_service import BSCService
 from bot.formatters import format_usd, short_address
-from bot.keyboards import admin_home_keyboard
+from bot.keyboards import admin_bottom_menu_keyboard
 from config import Settings
 from database.repository import GiveawayRepository
 from database.session import DatabaseManager
@@ -334,7 +334,7 @@ def create_fastapi_app(
                 chat_id=ws.telegram_user_id,
                 text=tg_msg,
                 parse_mode="HTML",
-                reply_markup=admin_home_keyboard(
+                reply_markup=admin_bottom_menu_keyboard(
                     is_owner=(admin.role == "OWNER"),
                     is_wallet_connected=True,
                 ),

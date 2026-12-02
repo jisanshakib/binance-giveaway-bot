@@ -15,6 +15,7 @@ from blockchain.bsc_service import BSCService
 from blockchain.crypto import create_wallet_session_jwt, generate_session_nonce
 from bot.formatters import format_usd, safe_edit_or_send, short_address
 from bot.keyboards import (
+    admin_bottom_menu_keyboard,
     admin_home_keyboard,
     wallet_connect_keyboard,
     wallet_connected_keyboard,
@@ -252,10 +253,10 @@ async def send_wallet_connect_qr_and_link(
                     f"🌐 <b>Network:</b> BNB Smart Chain Mainnet (Chain ID: {settings.bsc_chain_id})\n"
                     f"{bal_lines}"
                     f"{dev_lines}\n\n"
-                    f"Fund your wallet with <b>BEP20 USDT</b> + <b>BNB</b> for gas, then tap <b>➕ Create Giveaway</b> below."
+                    f"Fund your wallet with <b>BEP20 USDT</b> + <b>BNB</b> for gas, then tap <b>➕ Create Giveaway</b> in the bottom menu."
                 ),
                 parse_mode="HTML",
-                reply_markup=admin_home_keyboard(is_owner=is_owner, is_wallet_connected=True),
+                reply_markup=admin_bottom_menu_keyboard(is_owner=is_owner, is_wallet_connected=True),
             )
         except Exception as exc:
             if baw_service.current_pairing_nonce(admin.id) != pairing_nonce:
@@ -446,6 +447,14 @@ async def cb_wallet_disconnect_yes(
     updated = await repo.disconnect_admin_wallet(admin.id)
     await callback.answer("Wallet disconnected & signed out.")
     if updated:
+        await callback.message.answer(  # type: ignore[union-attr]
+            "🔌 <b>Agent Wallet Disconnected.</b> Generating a fresh Binance Agentic Wallet pairing QR...",
+            parse_mode="HTML",
+            reply_markup=admin_bottom_menu_keyboard(
+                is_owner=(updated.role == "OWNER"),
+                is_wallet_connected=False,
+            ),
+        )
         await send_wallet_connect_qr_and_link(
             callback.message,  # type: ignore[arg-type]
             bot=bot,
@@ -454,6 +463,6 @@ async def cb_wallet_disconnect_yes(
             repo=repo,
             bsc_service=bsc_service,
             baw_service=baw_service,
-            header_note="🔌 <b>Agent Wallet Disconnected.</b> Connect a new Binance Agentic Wallet below when ready:",
+            header_note="🔌 <b>Connect a new Binance Agentic Wallet below when ready:</b>",
             force_new=True,
         )
