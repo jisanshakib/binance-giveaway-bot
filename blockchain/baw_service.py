@@ -431,6 +431,16 @@ class BawWalletService:
 
         try:
             stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_sec)
+        except asyncio.CancelledError:
+            try:
+                proc.terminate()
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            raise
         except asyncio.TimeoutError as exc:
             try:
                 proc.terminate()
@@ -485,8 +495,9 @@ class BawWalletService:
         admin_id: int,
         *,
         stored_bundle: str | None = None,
+        include_agent_id: bool = True,
     ) -> BawConnectedWallet:
-        """Query `baw wallet address`, `agent-id`, and `settings` and snapshot encrypted bundle."""
+        """Query `baw wallet address`, optional `agent-id`, and `settings` concurrently, then snapshot bundle."""
         if stored_bundle:
             self.restore_session_from_encrypted_bundle(admin_id, stored_bundle, force=False)
 
@@ -512,28 +523,34 @@ class BawWalletService:
         if not wallet_address:
             raise BawCLIError("Connected to Binance Agentic Wallet, but no BSC address was returned.")
 
-        # Fetch optional agent-id and authoritative Developer Mode settings
-        agent_id_name: str | None = None
-        try:
-            agent_raw = await self.call_baw(["wallet", "agent-id"], admin_id=admin_id, timeout_sec=10.0)
-            ap = _unwrap(agent_raw)
-            if ap.get("claimed") is not False:
-                cand = ap.get("agentId") or ap.get("agent_id") or ap.get("name")
-                if isinstance(cand, str) and cand.strip():
-                    agent_id_name = cand.strip()
-        except Exception:
-            pass
+        # Fetch optional agent-id (skipped on hot payout path) and Developer Mode settings concurrently
+        async def _get_agent_id() -> str | None:
+            if not include_agent_id:
+                return None
+            try:
+                agent_raw = await self.call_baw(["wallet", "agent-id"], admin_id=admin_id, timeout_sec=10.0)
+                ap = _unwrap(agent_raw)
+                if ap.get("claimed") is not False:
+                    cand = ap.get("agentId") or ap.get("agent_id") or ap.get("name")
+                    if isinstance(cand, str) and cand.strip():
+                        return cand.strip()
+            except Exception:
+                pass
+            return None
 
-        wallet_settings: BawWalletSettings | None = None
-        try:
-            settings_raw = await self.call_baw(["wallet", "settings"], admin_id=admin_id, timeout_sec=15.0)
-            wallet_settings = parse_baw_wallet_settings(settings_raw)
-        except BawCLIError as exc:
-            if exc.is_session_expired:
-                raise
-            logger.warning("baw wallet settings check failed for admin_id=%s: %s", admin_id, exc)
+        async def _get_settings() -> BawWalletSettings | None:
+            try:
+                settings_raw = await self.call_baw(["wallet", "settings"], admin_id=admin_id, timeout_sec=15.0)
+                return parse_baw_wallet_settings(settings_raw)
+            except BawCLIError as exc:
+                if exc.is_session_expired:
+                    raise
+                logger.warning("baw wallet settings check failed for admin_id=%s: %s", admin_id, exc)
+                return None
 
-        bundle = self.export_encrypted_session_bundle(admin_id)
+        agent_id_name, wallet_settings = await asyncio.gather(_get_agent_id(), _get_settings())
+
+        bundle = await asyncio.to_thread(self.export_encrypted_session_bundle, admin_id)
         if not bundle:
             raise BawCLIError("Could not snapshot baw session bundle after pairing.")
 
@@ -615,6 +632,17 @@ class BawWalletService:
         if self.current_pairing_nonce(admin_id) != pairing_nonce:
             return None
         return connected
+
+    async def cancel_admin_pairing(
+        self,
+        admin_id: int,
+        *,
+        clear_unpaired_session: bool = False,
+    ) -> None:
+        """Immediately expire/invalidate any active pairing code & session for this admin."""
+        self.bump_pairing_nonce(admin_id)
+        if clear_unpaired_session:
+            await self.signout_admin(admin_id)
 
     async def signout_admin(self, admin_id: int) -> None:
         """Invalidate pending pairing, call `baw auth signout`, and wipe local admin session dir."""

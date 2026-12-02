@@ -268,6 +268,9 @@ def build_application(settings: Settings | None = None) -> FastAPI:
                     bg_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await bg_task
+            drain_fn = getattr(_app.state, "drain_webhook_tasks", None)
+            if drain_fn is not None:
+                await drain_fn(timeout=15.0)
             await bot.session.close()
             await db_manager.close()
             logger.info("Shutdown complete.")

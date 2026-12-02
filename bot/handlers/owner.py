@@ -85,7 +85,7 @@ async def msg_owner_add_admin_username(
     repo: GiveawayRepository,
     state: FSMContext,
 ) -> None:
-    if not admin or admin.role != "OWNER":
+    if not admin or admin.role != "OWNER" or not message.from_user:
         await state.clear()
         return
 
@@ -98,7 +98,7 @@ async def msg_owner_add_admin_username(
         )
         return
 
-    added_admin, created = await repo.add_admin_by_username(norm, added_by_tg_id=message.from_user.id)  # type: ignore[union-attr]
+    added_admin, created = await repo.add_admin_by_username(norm, added_by_tg_id=message.from_user.id)
     await state.clear()
     admins = await repo.list_active_admins()
 
@@ -148,7 +148,7 @@ async def cmd_add_admin(
     admin: Admin | None,
     repo: GiveawayRepository,
 ) -> None:
-    if not admin or admin.role != "OWNER":
+    if not admin or admin.role != "OWNER" or not message.from_user:
         await message.answer("⛔ শুধুমাত্র ওনার নতুন অ্যাডমিন যোগ করতে পারবেন।")
         return
 
@@ -158,7 +158,7 @@ async def cmd_add_admin(
         await message.answer("ব্যবহার: <code>/add_admin @username</code>", parse_mode="HTML")
         return
 
-    added, created = await repo.add_admin_by_username(norm, added_by_tg_id=message.from_user.id)  # type: ignore[union-attr]
+    added, created = await repo.add_admin_by_username(norm, added_by_tg_id=message.from_user.id)
     admins = await repo.list_active_admins()
     note = (
         f"✅ <b>@{escape(added.username or norm)}</b> কে অ্যাডমিন হিসেবে যোগ করা হয়েছে।"

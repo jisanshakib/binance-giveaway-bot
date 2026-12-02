@@ -108,6 +108,7 @@ class BotCache:
     GIVEAWAY_ANALYTICS_TTL: float = 8.0 # 5-15s for live analytics view
     CHANNEL_VERIFY_TTL: float = 15.0    # 10-20s for POSITIVE channel membership checks only
     BOT_IDENTITY_TTL: float = 300.0     # 5 min for bot.get_me() username
+    BOT_SETTING_TTL: float = 60.0       # 60s for persistent bot settings (e.g. event banner)
 
     def __init__(self, max_size: int = 4096) -> None:
         self.store = AsyncTTLCache(max_size=max_size)
@@ -142,6 +143,10 @@ class BotCache:
     def channel_verify_key(giveaway_id: int, user_id: int) -> str:
         return f"chan_verify:{giveaway_id}:{user_id}"
 
+    @staticmethod
+    def bot_setting_key(key: str) -> str:
+        return f"bot_setting:{key}"
+
     # ---- Direct Helpers ----
     def get(self, key: str) -> Any:
         return self.store.get(key, _MISSING)
@@ -153,14 +158,19 @@ class BotCache:
     def set(self, key: str, value: Any, ttl_seconds: float) -> None:
         self.store.set(key, value, ttl_seconds)
 
+    async def get_bot_identity(self, bot: Any) -> tuple[int, str]:
+        """Cache `(bot.id, bot.username)` to avoid repeated `bot.get_me()` Telegram API calls."""
+        cached = self.store.get("bot:me:identity", _MISSING)
+        if cached is not _MISSING:
+            return cached
+        me = await bot.get_me()
+        ident = (int(me.id), str(me.username or ""))
+        self.store.set("bot:me:identity", ident, self.BOT_IDENTITY_TTL)
+        return ident
+
     async def get_bot_username(self, bot: Any) -> str:
         """Cache `bot.get_me().username` to avoid repeated Telegram API round-trips on menus."""
-        cached = self.store.get("bot:me:username", _MISSING)
-        if cached is not _MISSING:
-            return str(cached)
-        me = await bot.get_me()
-        username = me.username or ""
-        self.store.set("bot:me:username", username, self.BOT_IDENTITY_TTL)
+        _, username = await self.get_bot_identity(bot)
         return username
 
     # ---- Semantic Invalidation Helpers (called immediately on every DB write) ----
@@ -198,6 +208,9 @@ class BotCache:
 
     def invalidate_channel_verify(self, giveaway_id: int, user_id: int) -> bool:
         return self.store.delete(self.channel_verify_key(giveaway_id, user_id))
+
+    def invalidate_bot_setting(self, key: str) -> bool:
+        return self.store.delete(self.bot_setting_key(key))
 
     def stats(self) -> dict[str, int]:
         return self.store.stats()

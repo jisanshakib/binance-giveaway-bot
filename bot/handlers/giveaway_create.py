@@ -155,6 +155,7 @@ async def cb_create_start(
             repo=repo,
             bsc_service=bsc_service,
             baw_service=baw_service,
+            state=state,
             header_note=(
                 "⛔ <b>ধাপ ১ — আগে ওয়ালেট কানেক্ট করুন!</b>\n"
                 "গিভঅ্যাওয়ে তৈরি করতে আপনার Binance Agentic Wallet কানেক্ট করা আবশ্যক।"
@@ -260,6 +261,7 @@ async def cb_clear_channels(callback: CallbackQuery, state: FSMContext) -> None:
 async def cb_check_bot_admin_status(
     callback: CallbackQuery,
     bot: Bot,
+    repo: GiveawayRepository,
     state: FSMContext,
 ) -> None:
     data = await state.get_data()
@@ -269,22 +271,14 @@ async def cb_check_bot_admin_status(
         return
 
     await callback.answer("সব চ্যানেলে বটের অ্যাডমিন স্ট্যাটাস যাচাই হচ্ছে...")
-    me = await bot.get_me()
+    bot_id, _ = await repo.cache.get_bot_identity(bot)
 
-    verified_channels: list[dict[str, Any]] = []
-    seen_chat_ids: set[int] = set()
-    failures: list[str] = []
-
-    for ch in channels:
+    async def _verify_one(ch: dict[str, Any]) -> tuple[dict[str, Any], int | None, str | None]:
         ident = ch["chat_identifier"]
         ch_copy = dict(ch)
         try:
             chat = await bot.get_chat(ident)
-            if chat.id in seen_chat_ids:
-                # Skip duplicate channel entered under both @username and numeric -100 ID
-                continue
-            seen_chat_ids.add(chat.id)
-            member = await bot.get_chat_member(chat.id, me.id)
+            member = await bot.get_chat_member(chat.id, bot_id)
             is_admin = member.status in ("administrator", "creator")
 
             invite = ch_copy.get("invite_link")
@@ -306,16 +300,37 @@ async def cb_check_bot_admin_status(
             ch_copy["bot_is_admin"] = bool(is_admin and invite)
 
             if not is_admin:
-                failures.append(f"• <code>{escape(str(ident))}</code>: বটটি এখনও এই চ্যানেলে Admin নয়।")
-            elif not invite:
-                failures.append(
+                return ch_copy, chat.id, f"• <code>{escape(str(ident))}</code>: বটটি এখনও এই চ্যানেলে Admin নয়।"
+            if not invite:
+                return (
+                    ch_copy,
+                    chat.id,
                     f"• <code>{escape(str(ident))}</code>: প্রাইভেট চ্যানেলের ইনভাইট লিংক নেই। "
-                    f"এভাবে পাঠান: <code>{chat.id} | https://t.me/+InviteLink</code>"
+                    f"এভাবে পাঠান: <code>{chat.id} | https://t.me/+InviteLink</code>",
                 )
+            return ch_copy, chat.id, None
         except Exception as exc:
             ch_copy["bot_is_admin"] = False
-            failures.append(f"• <code>{escape(str(ident))}</code>: চ্যানেল অ্যাক্সেস করা যায়নি ({escape(str(exc))})।")
+            return (
+                ch_copy,
+                None,
+                f"• <code>{escape(str(ident))}</code>: চ্যানেল অ্যাক্সেস করা যায়নি ({escape(str(exc))})।",
+            )
 
+    raw_results = await asyncio.gather(*(_verify_one(ch) for ch in channels))
+
+    verified_channels: list[dict[str, Any]] = []
+    seen_chat_ids: set[int] = set()
+    failures: list[str] = []
+
+    for ch_copy, chat_id, failure in raw_results:
+        if chat_id is not None:
+            if chat_id in seen_chat_ids:
+                # Skip duplicate channel entered under both @username and numeric -100 ID
+                continue
+            seen_chat_ids.add(chat_id)
+        if failure:
+            failures.append(failure)
         verified_channels.append(ch_copy)
 
     all_ok = len(verified_channels) > 0 and all(c.get("bot_is_admin") for c in verified_channels)

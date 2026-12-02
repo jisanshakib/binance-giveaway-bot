@@ -11,7 +11,7 @@ from aiogram.types import (
     ReplyKeyboardMarkup,
 )
 
-from bot.formatters import build_giveaway_deep_link, format_usd
+from bot.formatters import format_usd
 from database.models import Admin, Giveaway
 
 # ------------------------------------------------------------------
@@ -21,8 +21,8 @@ BTN_CREATE_GIVEAWAY = "➕ গিভঅ্যাওয়ে তৈরি কর
 BTN_GIVEAWAY_CONTROL = "📊 গিভঅ্যাওয়ে কন্ট্রোল"
 BTN_CONNECT_WALLET = "🔗 ওয়ালেট কানেক্ট করুন"
 BTN_AGENT_WALLET = "💼 আমার ওয়ালেট"
+BTN_ADD_EVENT_BANNER = "🖼 অ্যাড ইভেন্ট ব্যানার"
 BTN_MANAGE_ADMINS = "👥 অ্যাডমিন ম্যানেজ"
-BTN_ACTIVE_GIVEAWAYS = "🎁 চলমান গিভঅ্যাওয়ে"
 BTN_MY_CLAIMS = "📊 আমার ক্লেইম ও স্ট্যাটাস"
 BTN_HOW_TO_CLAIM = "ℹ️ কীভাবে ক্লেইম করবেন"
 BTN_MAIN_MENU = "🏠 মূল মেনু"
@@ -44,7 +44,14 @@ def admin_bottom_menu_keyboard(*, is_owner: bool, is_wallet_connected: bool) -> 
         ],
     ]
     if is_owner:
-        rows.append([KeyboardButton(text=BTN_MANAGE_ADMINS)])
+        rows.append(
+            [
+                KeyboardButton(text=BTN_ADD_EVENT_BANNER),
+                KeyboardButton(text=BTN_MANAGE_ADMINS),
+            ]
+        )
+    else:
+        rows.append([KeyboardButton(text=BTN_ADD_EVENT_BANNER)])
     rows.append([KeyboardButton(text=BTN_MAIN_MENU)])
     return ReplyKeyboardMarkup(
         keyboard=rows,
@@ -55,9 +62,8 @@ def admin_bottom_menu_keyboard(*, is_owner: bool, is_wallet_connected: bool) -> 
 
 
 def user_bottom_menu_keyboard() -> ReplyKeyboardMarkup:
-    """Persistent stacked bottom menu for Regular Users (always visible below input box)."""
+    """Persistent stacked bottom menu for Regular Users (giveaways are accessed via shared channel links)."""
     rows: list[list[KeyboardButton]] = [
-        [KeyboardButton(text=BTN_ACTIVE_GIVEAWAYS)],
         [
             KeyboardButton(text=BTN_MY_CLAIMS),
             KeyboardButton(text=BTN_HOW_TO_CLAIM),
@@ -72,25 +78,24 @@ def user_bottom_menu_keyboard() -> ReplyKeyboardMarkup:
     )
 
 
-def public_giveaways_keyboard(giveaways: Sequence[Giveaway], bot_username: str) -> InlineKeyboardMarkup:
-    """Per-item clickable claim links for live public FCFS giveaways."""
-    rows: list[list[InlineKeyboardButton]] = []
-    for gw in giveaways:
-        link = build_giveaway_deep_link(bot_username, gw.public_code)
-        label = f"🎁 {gw.title[:22]} — {format_usd(gw.reward_amount_usd)} ({gw.remaining_slots} বাকি)"
-        rows.append([InlineKeyboardButton(text=label, url=link)])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
 def admin_home_keyboard(*, is_owner: bool, is_wallet_connected: bool) -> InlineKeyboardMarkup:
     wallet_btn_text = "💼 ওয়ালেট (কানেক্টেড ✅)" if is_wallet_connected else "🔗 ওয়ালেট কানেক্ট করুন"
     rows: list[list[InlineKeyboardButton]] = [
         [InlineKeyboardButton(text="➕ গিভঅ্যাওয়ে তৈরি করুন", callback_data="gw_create:start")],
         [InlineKeyboardButton(text="📊 গিভঅ্যাওয়ে কন্ট্রোল", callback_data="gw_ctrl:list:active")],
         [InlineKeyboardButton(text=wallet_btn_text, callback_data="wallet:menu")],
+        [InlineKeyboardButton(text=BTN_ADD_EVENT_BANNER, callback_data="admin:event_banner")],
     ]
     if is_owner:
         rows.append([InlineKeyboardButton(text="👥 অ্যাডমিন ম্যানেজ", callback_data="owner:admins")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def event_banner_keyboard(*, has_banner: bool) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    if has_banner:
+        rows.append([InlineKeyboardButton(text="🗑 ব্যানার মুছে ফেলুন", callback_data="admin:event_banner:clear")])
+    rows.append([InlineKeyboardButton(text="❌ বাতিল করুন", callback_data="admin:cancel")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -99,7 +104,7 @@ def wallet_connect_keyboard(connect_url: str) -> InlineKeyboardMarkup:
         inline_keyboard=[
             [InlineKeyboardButton(text="🌐 ওয়ালেট কানেক্ট পেজ খুলুন", url=connect_url)],
             [InlineKeyboardButton(text="🔄 স্ট্যাটাস রিফ্রেশ করুন", callback_data="wallet:menu")],
-            [InlineKeyboardButton(text="🏠 মূল মেনু", callback_data="admin:home")],
+            [InlineKeyboardButton(text="❌ ক্যানসেল", callback_data="wallet:connect_cancel")],
         ]
     )
 

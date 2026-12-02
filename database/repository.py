@@ -9,14 +9,16 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any
 
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from blockchain.crypto import constant_time_equals, generate_public_code
-from database.models import Admin, Claim, Giveaway, GiveawayBan, WalletSession
+from database.models import Admin, BotSetting, Claim, Giveaway, GiveawayBan, WalletSession
 from utils.cache import BotCache
+
+EVENT_BANNER_SETTING_KEY = "event_banner_url"
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +127,7 @@ class GiveawayRepository:
         return owner_obj
 
     async def resolve_admin(self, telegram_user_id: int, username: str | None) -> Admin | None:
-        """Resolve an active Owner/Admin (short-TTL cached) and auto-bind user_id when added via @username."""
+        """Resolve an active Owner/Admin (short-TTL cached) with a fast single-SELECT read path."""
         cache_key = self._cache.admin_resolve_key(telegram_user_id, username)
         cached = self._cache.get(cache_key)
         if self._cache.is_hit(cached):
@@ -134,48 +136,67 @@ class GiveawayRepository:
         norm_uname = username.lstrip("@").lower() if username else None
         resolved: Admin | None = None
         bound_or_updated = False
+
+        # Fast path: single read-only SELECT (no write transaction or row lock on common reads)
         async with self._session_factory() as session:
-            async with session.begin():
-                # 1. Lookup by telegram_user_id
-                res = await session.execute(
-                    select(Admin).where(Admin.telegram_user_id == telegram_user_id)
+            if norm_uname:
+                cond = or_(
+                    Admin.telegram_user_id == telegram_user_id,
+                    and_(func.lower(Admin.username) == norm_uname, Admin.is_active.is_(True)),
                 )
-                admin = res.scalar_one_or_none()
-                if admin:
-                    if admin.is_active:
-                        if norm_uname and admin.username != norm_uname:
+            else:
+                cond = Admin.telegram_user_id == telegram_user_id
+            res = await session.execute(select(Admin).where(cond))
+            matches = list(res.scalars().all())
+
+        by_uid = next((m for m in matches if m.telegram_user_id == telegram_user_id), None)
+        needs_username_sync = bool(by_uid and by_uid.is_active and norm_uname and by_uid.username != norm_uname)
+        pending_by_uname = (
+            next((m for m in matches if m.telegram_user_id is None and m.is_active), None)
+            if by_uid is None and norm_uname
+            else None
+        )
+
+        if by_uid is not None and not needs_username_sync:
+            resolved = by_uid if by_uid.is_active else None
+        elif needs_username_sync or pending_by_uname is not None:
+            # Rare write path: sync changed username or auto-bind first-time @username admin atomically
+            async with self._session_factory() as session:
+                async with session.begin():
+                    if needs_username_sync and by_uid is not None and norm_uname:
+                        admin = await session.get(Admin, by_uid.id, with_for_update=True)
+                        if admin and admin.is_active:
                             conflict = await session.execute(
-                                select(Admin).where(
+                                select(Admin.id).where(
                                     and_(func.lower(Admin.username) == norm_uname, Admin.id != admin.id)
                                 )
                             )
                             if conflict.scalar_one_or_none() is None:
                                 admin.username = norm_uname
                                 bound_or_updated = True
-                        resolved = admin
-                elif norm_uname:
-                    # 2. Lookup by @username (auto-bind user_id on first interaction!)
-                    res_u = await session.execute(
-                        select(Admin)
-                        .where(
-                            and_(
-                                func.lower(Admin.username) == norm_uname,
-                                Admin.is_active.is_(True),
+                            resolved = admin
+                    elif pending_by_uname is not None and norm_uname:
+                        res_u = await session.execute(
+                            select(Admin)
+                            .where(
+                                and_(
+                                    func.lower(Admin.username) == norm_uname,
+                                    Admin.is_active.is_(True),
+                                )
                             )
+                            .with_for_update()
                         )
-                        .with_for_update()
-                    )
-                    pending_admin = res_u.scalar_one_or_none()
-                    if pending_admin and pending_admin.telegram_user_id is None:
-                        pending_admin.telegram_user_id = telegram_user_id
-                        pending_admin.username = norm_uname
-                        bound_or_updated = True
-                        logger.info(
-                            "Auto-bound admin @%s to telegram_user_id=%s",
-                            norm_uname,
-                            telegram_user_id,
-                        )
-                        resolved = pending_admin
+                        pending_admin = res_u.scalar_one_or_none()
+                        if pending_admin and pending_admin.telegram_user_id is None:
+                            pending_admin.telegram_user_id = telegram_user_id
+                            pending_admin.username = norm_uname
+                            bound_or_updated = True
+                            logger.info(
+                                "Auto-bound admin @%s to telegram_user_id=%s",
+                                norm_uname,
+                                telegram_user_id,
+                            )
+                            resolved = pending_admin
 
         if bound_or_updated:
             self._cache.invalidate_admins()
@@ -343,6 +364,22 @@ class GiveawayRepository:
                     )
                     .values(status="EXPIRED")
                 )
+
+    async def expire_pending_wallet_sessions(self, admin_id: int) -> int:
+        """Immediately expire all PENDING wallet connect sessions for an admin (used on Cancel)."""
+        async with self._session_factory() as session:
+            async with session.begin():
+                res = await session.execute(
+                    update(WalletSession)
+                    .where(
+                        and_(
+                            WalletSession.admin_id == admin_id,
+                            WalletSession.status == "PENDING",
+                        )
+                    )
+                    .values(status="EXPIRED")
+                )
+                return int(res.rowcount or 0)
 
     async def complete_wallet_session(
         self,
@@ -613,38 +650,29 @@ class GiveawayRepository:
             if not gw:
                 return None
 
+            # Single query fetches both PAID and PROCESSING claims (eliminates 2 redundant round-trips)
             res_claims = await session.execute(
                 select(Claim)
-                .where(and_(Claim.giveaway_id == giveaway_id, Claim.status == "PAID"))
+                .where(
+                    and_(
+                        Claim.giveaway_id == giveaway_id,
+                        Claim.status.in_(["PAID", "PROCESSING"]),
+                    )
+                )
                 .order_by(Claim.paid_at.asc(), Claim.id.asc())
             )
-            paid_claims = list(res_claims.scalars().all())
-
-            res_proc = await session.execute(
-                select(func.count(Claim.id)).where(
-                    and_(Claim.giveaway_id == giveaway_id, Claim.status == "PROCESSING")
-                )
-            )
-            processing_count = int(res_proc.scalar_one() or 0)
+            active_claims = list(res_claims.scalars().all())
+            paid_claims = [c for c in active_claims if c.status == "PAID"]
+            processing_count = sum(1 for c in active_claims if c.status == "PROCESSING")
 
             claimed_usernames: list[str] = []
             pending_usernames: list[str] = []
             if gw.mode == "PRIORITY":
                 claimed_set = {
-                    (c.username or "").lstrip("@").lower()
-                    for c in paid_claims
+                    c.username.lstrip("@").lower()
+                    for c in active_claims
                     if c.username
                 }
-                # Also consider processing claims as claimed for live pending list
-                res_all_claims = await session.execute(
-                    select(Claim.username).where(
-                        and_(Claim.giveaway_id == giveaway_id, Claim.status.in_(["PAID", "PROCESSING"]))
-                    )
-                )
-                for row in res_all_claims.scalars().all():
-                    if row:
-                        claimed_set.add(row.lstrip("@").lower())
-
                 for uname in gw.priority_usernames:
                     norm = uname.lstrip("@").lower()
                     if norm in claimed_set:
@@ -786,11 +814,25 @@ class GiveawayRepository:
         user_id: int,
         username: str | None,
     ) -> ClaimReserveResult:
-        """Non-mutating pre-check before prompting user for their wallet address."""
+        """Non-mutating single-query pre-check before prompting user for their wallet address."""
         async with self._session_factory() as session:
-            gw = await session.get(Giveaway, giveaway_id)
-            if not gw:
+            stmt = (
+                select(Giveaway, GiveawayBan.id, Claim)
+                .outerjoin(
+                    GiveawayBan,
+                    and_(GiveawayBan.giveaway_id == Giveaway.id, GiveawayBan.user_id == user_id),
+                )
+                .outerjoin(
+                    Claim,
+                    and_(Claim.giveaway_id == Giveaway.id, Claim.user_id == user_id),
+                )
+                .where(Giveaway.id == giveaway_id)
+            )
+            row = (await session.execute(stmt)).first()
+            if not row:
                 return ClaimReserveResult(status=ClaimReserveStatus.NOT_FOUND, message="Giveaway not found.")
+
+            gw, ban_id, existing_claim = row[0], row[1], row[2]
             if gw.status != "ACTIVE":
                 return ClaimReserveResult(
                     status=ClaimReserveStatus.NOT_ACTIVE,
@@ -798,24 +840,13 @@ class GiveawayRepository:
                     message=f"This giveaway is currently {gw.status.lower()}.",
                 )
 
-            ban = await session.execute(
-                select(GiveawayBan).where(
-                    and_(GiveawayBan.giveaway_id == giveaway_id, GiveawayBan.user_id == user_id)
-                )
-            )
-            if ban.scalar_one_or_none() is not None:
+            if ban_id is not None:
                 return ClaimReserveResult(
                     status=ClaimReserveStatus.BANNED_FROM_GIVEAWAY,
                     giveaway=gw,
                     message="You are banned from this giveaway due to multi-account wallet reuse.",
                 )
 
-            existing = await session.execute(
-                select(Claim).where(
-                    and_(Claim.giveaway_id == giveaway_id, Claim.user_id == user_id)
-                )
-            )
-            existing_claim = existing.scalar_one_or_none()
             if existing_claim is not None:
                 return ClaimReserveResult(
                     status=ClaimReserveStatus.ALREADY_CLAIMED,
@@ -1144,3 +1175,63 @@ class GiveawayRepository:
                 public_code=gw_to_invalidate.public_code,
                 creator_admin_id=gw_to_invalidate.creator_admin_id,
             )
+
+    # ------------------------------------------------------------------
+    # Persistent Bot Settings (TTL-Cached, e.g. Event Banner URL)
+    # ------------------------------------------------------------------
+    async def get_bot_setting(self, key: str, *, use_cache: bool = True) -> str | None:
+        cache_key = self._cache.bot_setting_key(key)
+        if use_cache:
+            cached = self._cache.get(cache_key)
+            if self._cache.is_hit(cached):
+                return cached
+        async with self._session_factory() as session:
+            row = await session.get(BotSetting, key)
+            value = row.value if row and row.value else None
+        self._cache.set(cache_key, value, self._cache.BOT_SETTING_TTL)
+        return value
+
+    async def set_bot_setting(
+        self,
+        key: str,
+        value: str | None,
+        *,
+        updated_by: int | None = None,
+    ) -> None:
+        cleaned = (value or "").strip()
+        now = datetime.now(timezone.utc)
+        async with self._session_factory() as session:
+            async with session.begin():
+                if not cleaned:
+                    await session.execute(delete(BotSetting).where(BotSetting.key == key))
+                else:
+                    stmt = (
+                        pg_insert(BotSetting)
+                        .values(
+                            key=key,
+                            value=cleaned,
+                            updated_by=updated_by,
+                            updated_at=now,
+                        )
+                        .on_conflict_do_update(
+                            index_elements=[BotSetting.key],
+                            set_={
+                                "value": cleaned,
+                                "updated_by": updated_by,
+                                "updated_at": now,
+                            },
+                        )
+                    )
+                    await session.execute(stmt)
+        self._cache.invalidate_bot_setting(key)
+
+    async def get_event_banner_url(self, *, use_cache: bool = True) -> str | None:
+        return await self.get_bot_setting(EVENT_BANNER_SETTING_KEY, use_cache=use_cache)
+
+    async def set_event_banner_url(
+        self,
+        url: str | None,
+        *,
+        updated_by: int | None = None,
+    ) -> None:
+        await self.set_bot_setting(EVENT_BANNER_SETTING_KEY, url, updated_by=updated_by)

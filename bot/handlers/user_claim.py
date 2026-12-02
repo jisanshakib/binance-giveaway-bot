@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from html import escape
 
@@ -43,6 +44,8 @@ def _eligibility_alert_bn(result: ClaimReserveResult) -> str:
         return "⭐ এটি একটি Priority গিভঅ্যাওয়ে — আপনার @username অনুমোদিত তালিকায় নেই।"
     if result.status == ClaimReserveStatus.SLOTS_FULL:
         return "🏁 এই গিভঅ্যাওয়ের সব স্লট ইতিমধ্যেই ক্লেইম হয়ে গেছে!"
+    if result.status == ClaimReserveStatus.ADMIN_WALLET_MISSING:
+        return "⚠️ আয়োজকের পে-আউট ওয়ালেট সাময়িকভাবে অনুপলব্ধ। অনুগ্রহ করে অ্যাডমিনের সাথে যোগাযোগ করুন।"
     if result.status == ClaimReserveStatus.NOT_ACTIVE:
         status_map = {
             "PAUSED": "⏸ এই গিভঅ্যাওয়ে বর্তমানে বিরতিতে রয়েছে।",
@@ -69,11 +72,10 @@ async def check_user_joined_all_channels(
         if cache.is_hit(cached) and cached is True:
             return True, []
 
-    missing: list[str] = []
-    for ch in gw.required_channels or []:
-        chat_id = ch.get("chat_id")
-        if chat_id is None:
-            continue
+    channels = [ch for ch in (gw.required_channels or []) if ch.get("chat_id") is not None]
+
+    async def _check_one(ch: dict) -> str | None:
+        chat_id = ch["chat_id"]
         try:
             member = await bot.get_chat_member(chat_id=chat_id, user_id=user_id)
             status = member.status
@@ -81,10 +83,14 @@ async def check_user_joined_all_channels(
                 status == "restricted" and getattr(member, "is_member", False)
             )
             if not is_member:
-                missing.append(ch.get("title") or ch.get("username") or str(chat_id))
+                return ch.get("title") or ch.get("username") or str(chat_id)
+            return None
         except Exception as exc:
             logger.warning("get_chat_member failed for chat=%s user=%s: %s", chat_id, user_id, exc)
-            missing.append(ch.get("title") or ch.get("username") or str(chat_id))
+            return ch.get("title") or ch.get("username") or str(chat_id)
+
+    results = await asyncio.gather(*(_check_one(ch) for ch in channels)) if channels else []
+    missing = [name for name in results if name is not None]
 
     joined_all = len(missing) == 0
     if cache is not None and cache_key is not None:

@@ -149,3 +149,18 @@ CREATE TABLE IF NOT EXISTS public.giveaway_bans (
 
 CREATE INDEX IF NOT EXISTS idx_giveaway_bans_lookup ON public.giveaway_bans (giveaway_id, user_id);
 CREATE INDEX IF NOT EXISTS idx_giveaway_bans_wallet ON public.giveaway_bans (giveaway_id, wallet_address_lower);
+
+-- ============================================================================
+-- 6. BOT_SETTINGS (Persistent Key-Value Bot Settings, e.g. Event Banner URL)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.bot_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_by BIGINT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+DROP TRIGGER IF EXISTS trg_bot_settings_updated_at ON public.bot_settings;
+CREATE TRIGGER trg_bot_settings_updated_at
+    BEFORE UPDATE ON public.bot_settings
+    FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();

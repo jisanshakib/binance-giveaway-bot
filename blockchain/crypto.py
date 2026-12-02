@@ -19,8 +19,10 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 # Patterns that must NEVER appear in plaintext logs
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(token=)[^&\s\"']+"), r"\1[REDACTED]"),
+    (re.compile(r"baw_bundle:[A-Za-z0-9_\-=:]+"), "[REDACTED_BAW_BUNDLE]"),
     (re.compile(r"v2:aes256gcm:[A-Za-z0-9_\-=]+"), "[REDACTED_AES256]"),
     (re.compile(r"v1:fernet:[A-Za-z0-9_\-=]+"), "[REDACTED_FERNET]"),
+    (re.compile(r"(postgres(?:ql)?(?:\+asyncpg)?://[^:\s/]+:)[^@\s]+(@)"), r"\1[REDACTED]\2"),
     (re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{30,50}\b"), "[REDACTED_BOT_TOKEN]"),
     (re.compile(r"(agent_private_key[\"']?\s*[:=]\s*[\"']?)(?:0x)?[a-fA-F0-9]{64}"), r"\1[REDACTED_KEY]"),
 )

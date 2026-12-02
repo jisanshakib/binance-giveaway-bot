@@ -218,3 +218,19 @@ def parse_channel_input(raw_text: str) -> list[ParsedChannelInput]:
         )
 
     return results
+
+
+def validate_public_image_url(raw_text: str) -> str:
+    """Validate a public HTTP(S) URL for the Event Banner image."""
+    from urllib.parse import urlsplit
+
+    url = (raw_text or "").strip()
+    if not url or any(ch.isspace() for ch in url):
+        raise ValueError("সঠিক পাবলিক ইমেজ URL পাঠান (যেমন: https://example.com/banner.jpg)।")
+    if len(url) > 2048:
+        raise ValueError("ইমেজ URL টি অনেক বড়। অনুগ্রহ করে সংক্ষিপ্ত পাবলিক URL দিন।")
+
+    parsed = urlsplit(url)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or "." not in parsed.netloc:
+        raise ValueError("URL অবশ্যই বৈধ https:// বা http:// পাবলিক ইমেজ লিংক হতে হবে।")
+    return url

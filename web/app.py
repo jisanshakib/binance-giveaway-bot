@@ -134,6 +134,31 @@ def create_fastapi_app(
     )
     app.state.health = runtime_health
     db_health_lock = asyncio.Lock()
+    webhook_tasks: set[asyncio.Task[Any]] = set()
+
+    # Pre-render static connect_wallet.html template once in memory (avoids disk read per request)
+    cached_connect_html: str | None = None
+    if TEMPLATE_PATH.exists():
+        cached_connect_html = (
+            TEMPLATE_PATH.read_text(encoding="utf-8")
+            .replace("__WALLETCONNECT_PROJECT_ID__", settings.walletconnect_project_id)
+            .replace("__BSC_CHAIN_ID__", str(settings.bsc_chain_id))
+            .replace("__USDT_CONTRACT_ADDRESS__", settings.usdt_contract_address)
+            .replace("__BSCSCAN_BASE_URL__", settings.bscscan_base_url)
+        )
+
+    async def _drain_webhook_tasks(timeout: float = 15.0) -> None:
+        if not webhook_tasks:
+            return
+        pending = list(webhook_tasks)
+        logger.info("Draining %d in-flight Telegram webhook update(s)...", len(pending))
+        done, still_pending = await asyncio.wait(pending, timeout=timeout)
+        for task in still_pending:
+            task.cancel()
+        if still_pending:
+            await asyncio.gather(*still_pending, return_exceptions=True)
+
+    app.state.drain_webhook_tasks = _drain_webhook_tasks
 
     @app.middleware("http")
     async def security_headers_middleware(request: Request, call_next):
@@ -305,8 +330,16 @@ def create_fastapi_app(
         )
 
     # ------------------------------------------------------------------
-    # Telegram Webhook Endpoint (Constant-Time Secret Check + Error Isolation)
+    # Telegram Webhook Endpoint (Constant-Time Secret Check + Non-Blocking Dispatch)
     # ------------------------------------------------------------------
+    async def _dispatch_telegram_update(update_payload: dict[str, Any]) -> None:
+        try:
+            await dp.feed_raw_update(bot=bot, update=update_payload)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.exception("Unhandled error processing Telegram webhook update: %s", exc)
+
     @app.post("/webhook/telegram")
     async def telegram_webhook(
         request: Request,
@@ -321,11 +354,10 @@ def create_fastapi_app(
 
         runtime_health.record_update_received()
         update_payload: dict[str, Any] = await request.json()
-        try:
-            await dp.feed_raw_update(bot=bot, update=update_payload)
-        except Exception as exc:
-            # Log and acknowledge 200 to prevent Telegram retry storms on malformed updates
-            logger.exception("Unhandled error processing Telegram webhook update: %s", exc)
+        # Dispatch update asynchronously so slow on-chain payouts never stall Telegram webhook ACKs
+        task = asyncio.create_task(_dispatch_telegram_update(update_payload))
+        webhook_tasks.add(task)
+        task.add_done_callback(webhook_tasks.discard)
         return JSONResponse({"ok": True})
 
     # ------------------------------------------------------------------
@@ -333,16 +365,9 @@ def create_fastapi_app(
     # ------------------------------------------------------------------
     @app.get("/connect-wallet", response_class=HTMLResponse)
     async def connect_wallet_page(request: Request, token: str = Query(default="")) -> HTMLResponse:
-        if not TEMPLATE_PATH.exists():
+        if cached_connect_html is None:
             raise HTTPException(status_code=500, detail="Wallet connect template missing.")
-        html = TEMPLATE_PATH.read_text(encoding="utf-8")
-        html = (
-            html.replace("__WALLETCONNECT_PROJECT_ID__", settings.walletconnect_project_id)
-            .replace("__BSC_CHAIN_ID__", str(settings.bsc_chain_id))
-            .replace("__USDT_CONTRACT_ADDRESS__", settings.usdt_contract_address)
-            .replace("__BSCSCAN_BASE_URL__", settings.bscscan_base_url)
-        )
-        return HTMLResponse(content=html)
+        return HTMLResponse(content=cached_connect_html)
 
     def _session_response_payload(ws: Any) -> dict[str, Any]:
         issued_unix = int(ws.issued_at.timestamp())

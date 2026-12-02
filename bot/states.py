@@ -9,6 +9,14 @@ class OwnerManageStates(StatesGroup):
     waiting_add_admin_username = State()
 
 
+class AdminBannerStates(StatesGroup):
+    waiting_banner_url = State()
+
+
+class WalletConnectStates(StatesGroup):
+    waiting_pairing = State()
+
+
 class GiveawayCreateStates(StatesGroup):
     waiting_channels = State()
     waiting_mode = State()

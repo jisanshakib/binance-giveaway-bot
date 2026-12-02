@@ -103,7 +103,9 @@ class BSCService:
         self._baw = baw_service
         self._rpc_urls: list[str] = [settings.bsc_rpc_url, *settings.bsc_fallback_rpc_urls]
         self._active_rpc_index = 0
-        self._w3 = self._build_web3(self._rpc_urls[0])
+        # Reuse one AsyncWeb3 client (and its underlying aiohttp connection pool) per RPC endpoint
+        self._w3_pool: list[AsyncWeb3] = [self._build_web3(url) for url in self._rpc_urls]
+        self._w3 = self._w3_pool[0]
         self._usdt_address = AsyncWeb3.to_checksum_address(settings.usdt_contract_address)
         self._cached_decimals: int | None = None
 
@@ -118,12 +120,12 @@ class BSCService:
         return w3
 
     def _rotate_rpc(self) -> None:
-        if len(self._rpc_urls) <= 1:
+        if len(self._w3_pool) <= 1:
             return
-        self._active_rpc_index = (self._active_rpc_index + 1) % len(self._rpc_urls)
+        self._active_rpc_index = (self._active_rpc_index + 1) % len(self._w3_pool)
         new_url = self._rpc_urls[self._active_rpc_index]
         logger.warning("Switching BSC RPC endpoint to fallback: %s", new_url)
-        self._w3 = self._build_web3(new_url)
+        self._w3 = self._w3_pool[self._active_rpc_index]
 
     def _get_wallet_lock(self, wallet_address: str) -> asyncio.Lock:
         key = wallet_address.lower()
@@ -309,19 +311,21 @@ class BSCService:
         return decimals
 
     async def verify_wallet_on_bsc(self, wallet_address: str) -> WalletVerificationResult:
-        """Verify live BSC chainId=56 RPC connectivity, BEP20 USDT contract, and live balances."""
+        """Verify live BSC chainId=56 RPC connectivity, BEP20 USDT contract, and live balances concurrently."""
         checksum = self.to_checksum_address(wallet_address)
 
         async def _fetch_chain_id() -> int:
             return int(await self._w3.eth.chain_id)
 
-        chain_id = await self._call_with_failover(_fetch_chain_id)
+        chain_id, (usdt_balance, bnb_balance, decimals) = await asyncio.gather(
+            self._call_with_failover(_fetch_chain_id),
+            self.get_balances(checksum),
+        )
         if chain_id != self._settings.bsc_chain_id:
             raise RuntimeError(
                 f"RPC network mismatch: expected BSC Mainnet ({self._settings.bsc_chain_id}), got {chain_id}."
             )
 
-        usdt_balance, bnb_balance, decimals = await self.get_balances(checksum)
         return WalletVerificationResult(
             wallet_address=checksum,
             chain_id=chain_id,
@@ -360,14 +364,26 @@ class BSCService:
         required_usdt: Decimal,
         slots_count: int,
     ) -> WalletBalanceReport:
-        """Check live BSC USDT & BNB balances against required payout budget + estimated gas."""
+        """Check live BSC USDT, BNB, and gas price concurrently against required payout budget."""
         checksum = self.to_checksum_address(wallet_address)
-        usdt_balance, bnb_balance, decimals = await self.get_balances(checksum)
+        decimals = await self.get_usdt_decimals()
 
-        async def _fetch_gas_price() -> int:
-            return int(await self._w3.eth.gas_price)
+        async def _fetch_all() -> tuple[int, int, int]:
+            contract = self._usdt_contract()
+            raw_usdt, raw_bnb, raw_gas_price = await asyncio.gather(
+                contract.functions.balanceOf(checksum).call(),
+                self._w3.eth.get_balance(checksum),
+                self._w3.eth.gas_price,
+            )
+            return int(raw_usdt), int(raw_bnb), int(raw_gas_price)
 
-        gas_price_wei = await self._call_with_failover(_fetch_gas_price)
+        raw_usdt, raw_bnb, gas_price_wei = await self._call_with_failover(_fetch_all)
+        usdt_balance = (Decimal(raw_usdt) / (Decimal(10) ** decimals)).quantize(
+            Decimal("0.000001"), rounding=ROUND_DOWN
+        )
+        bnb_balance = (Decimal(raw_bnb) / (Decimal(10) ** 18)).quantize(
+            Decimal("0.00000001"), rounding=ROUND_DOWN
+        )
         # Apply safety multiplier for BSC gas fluctuations
         effective_gas_price_wei = int(
             (Decimal(gas_price_wei) * self._settings.gas_price_buffer_multiplier).to_integral_value(
@@ -467,7 +483,7 @@ class BSCService:
             receipt = await self._w3.eth.wait_for_transaction_receipt(
                 tx_hash,
                 timeout=self._settings.tx_receipt_timeout_seconds,
-                poll_latency=1.5,
+                poll_latency=0.75,
             )
             tx_status = int(receipt.get("status", 0))
             block_number = int(receipt.get("blockNumber")) if receipt.get("blockNumber") is not None else None
@@ -538,13 +554,51 @@ class BSCService:
             if admin_id is None:
                 raise PayoutBroadcastError("Missing admin_id for Binance Agentic Wallet session.")
 
-            # 1. Verify Developer Mode & live session before broadcast
+            # 1 & 2. Verify Developer Mode + live session AND simulate ERC-20 transfer gas concurrently
+            async def _estimate_gas_with_failover() -> int:
+                last_exc: Exception | None = None
+                for attempt in range(len(self._rpc_urls)):
+                    try:
+                        contract = self._usdt_contract()
+                        return int(
+                            await contract.functions.transfer(
+                                recipient_checksum, amount_wei
+                            ).estimate_gas({"from": sender_checksum})
+                        )
+                    except Exception as est_exc:
+                        msg = str(est_exc).lower()
+                        # Do not rotate RPC on true on-chain revert / insufficient funds errors
+                        if any(
+                            k in msg
+                            for k in ("revert", "insufficient", "exceeds balance", "execution reverted")
+                        ):
+                            raise
+                        last_exc = est_exc
+                        logger.warning(
+                            "BSC estimate_gas RPC error (attempt %d/%d): %s",
+                            attempt + 1,
+                            len(self._rpc_urls),
+                            est_exc,
+                        )
+                        self._rotate_rpc()
+                assert last_exc is not None
+                raise last_exc
+
             try:
-                connected = await self._baw.fetch_connected_wallet(
-                    admin_id, stored_bundle=encrypted_agent_key
+                connected, est_gas = await asyncio.gather(
+                    self._baw.fetch_connected_wallet(
+                        admin_id,
+                        stored_bundle=encrypted_agent_key,
+                        include_agent_id=False,
+                    ),
+                    _estimate_gas_with_failover(),
                 )
             except BawCLIError as exc:
                 raise PayoutBroadcastError(str(exc)) from exc
+            except Exception as est_exc:
+                raise PayoutBroadcastError(
+                    f"BEP20 USDT transfer simulation failed (check USDT & BNB gas balance): {est_exc}"
+                ) from est_exc
 
             if not constant_time_equals(connected.wallet_address.lower(), sender_checksum.lower()):
                 raise PayoutBroadcastError(
@@ -554,19 +608,6 @@ class BSCService:
                 ready, reason = connected.settings.is_auto_payout_ready
                 if not ready:
                     raise PayoutBroadcastError(reason)
-
-            # 2. Simulate ERC-20 transfer via BSC RPC before invoking baw MPC
-            contract = self._usdt_contract()
-            try:
-                est_gas = int(
-                    await contract.functions.transfer(
-                        recipient_checksum, amount_wei
-                    ).estimate_gas({"from": sender_checksum})
-                )
-            except Exception as est_exc:
-                raise PayoutBroadcastError(
-                    f"BEP20 USDT transfer simulation failed (check USDT & BNB gas balance): {est_exc}"
-                ) from est_exc
 
             calldata = self.encode_usdt_transfer_calldata(recipient_checksum, amount_wei)
 
