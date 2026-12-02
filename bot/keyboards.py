@@ -95,7 +95,7 @@ def event_banner_keyboard(*, has_banner: bool) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     if has_banner:
         rows.append([InlineKeyboardButton(text="🗑 ব্যানার মুছে ফেলুন", callback_data="admin:event_banner:clear")])
-    rows.append([InlineKeyboardButton(text="❌ বাতিল করুন", callback_data="admin:cancel")])
+    rows.append([InlineKeyboardButton(text="🏠 মূল মেনু", callback_data="admin:home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -124,7 +124,10 @@ def wallet_disconnect_confirm_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="✅ হ্যাঁ, ডিসকানেক্ট করুন", callback_data="wallet:disconnect_yes")],
-            [InlineKeyboardButton(text="❌ বাতিল", callback_data="wallet:menu")],
+            [
+                InlineKeyboardButton(text="❌ বাতিল", callback_data="wallet:menu"),
+                InlineKeyboardButton(text="🏠 মূল মেনু", callback_data="admin:home"),
+            ],
         ]
     )
 
@@ -153,7 +156,7 @@ def owner_admins_keyboard(admins: Sequence[Admin]) -> InlineKeyboardMarkup:
 
 def cancel_to_home_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="❌ বাতিল করুন", callback_data="admin:cancel")]]
+        inline_keyboard=[[InlineKeyboardButton(text="🏠 মূল মেনু", callback_data="admin:home")]]
     )
 
 
@@ -171,7 +174,7 @@ def create_channels_keyboard(*, has_channels: bool, all_verified: bool) -> Inlin
                 [InlineKeyboardButton(text="➡️ পরবর্তী ধাপে যান (মোড নির্বাচন)", callback_data="gw_create:next_mode")]
             )
         rows.append([InlineKeyboardButton(text="🗑 সব চ্যানেল মুছুন", callback_data="gw_create:clear_channels")])
-    rows.append([InlineKeyboardButton(text="❌ বাতিল করুন", callback_data="admin:cancel")])
+    rows.append([InlineKeyboardButton(text="🏠 মূল মেনু", callback_data="admin:home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -182,7 +185,7 @@ def create_mode_keyboard() -> InlineKeyboardMarkup:
                 InlineKeyboardButton(text="⚡ FCFS", callback_data="gw_create:mode:FCFS"),
                 InlineKeyboardButton(text="⭐ Priority", callback_data="gw_create:mode:PRIORITY"),
             ],
-            [InlineKeyboardButton(text="❌ বাতিল করুন", callback_data="admin:cancel")],
+            [InlineKeyboardButton(text="🏠 মূল মেনু", callback_data="admin:home")],
         ]
     )
 
@@ -194,7 +197,7 @@ def priority_usernames_keyboard(*, count: int) -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text=f"✅ সম্পন্ন ও এগিয়ে যান ({count} জন)", callback_data="gw_create:priority_done")]
         )
         rows.append([InlineKeyboardButton(text="🗑 তালিকা মুছুন", callback_data="gw_create:priority_clear")])
-    rows.append([InlineKeyboardButton(text="❌ বাতিল করুন", callback_data="admin:cancel")])
+    rows.append([InlineKeyboardButton(text="🏠 মূল মেনু", callback_data="admin:home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -202,7 +205,17 @@ def prelaunch_balance_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="💰 ওয়ালেট ব্যালেন্স চেক ও লঞ্চ করুন", callback_data="gw_create:check_balance")],
-            [InlineKeyboardButton(text="❌ বাতিল করুন", callback_data="admin:cancel")],
+            [InlineKeyboardButton(text="🏠 মূল মেনু", callback_data="admin:home")],
+        ]
+    )
+
+
+def giveaway_share_post_keyboard(gw: Giveaway, share_link: str) -> InlineKeyboardMarkup:
+    """Clean single-action inline claim button attached directly to the shareable giveaway post."""
+    reward_str = format_usd(gw.reward_amount_usd)
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=f"🎁 এখনই ক্লেইম করুন — {reward_str}", url=share_link)]
         ]
     )
 
@@ -257,7 +270,12 @@ def giveaway_control_keyboard(gw: Giveaway) -> InlineKeyboardMarkup:
         rows.append([InlineKeyboardButton(text="🗑 ডিলিট করুন", callback_data=f"gw_ctrl:del_ask:{gw.id}")])
 
     rows.append([InlineKeyboardButton(text="🔄 স্ট্যাটস রিফ্রেশ করুন", callback_data=f"gw_ctrl:refresh:{gw.id}")])
-    rows.append([InlineKeyboardButton(text="⬅️ তালিকায় ফিরে যান", callback_data="gw_ctrl:list:active")])
+    rows.append(
+        [
+            InlineKeyboardButton(text="⬅️ তালিকায় ফিরে যান", callback_data="gw_ctrl:list:active"),
+            InlineKeyboardButton(text="🏠 মূল মেনু", callback_data="admin:home"),
+        ]
+    )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -265,7 +283,10 @@ def recheck_add_slots_keyboard(gw_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="🔄 রিচেক করে স্লট যোগ করুন", callback_data=f"gw_ctrl:recheck_slots:{gw_id}")],
-            [InlineKeyboardButton(text="❌ বাতিল", callback_data=f"gw_ctrl:view:{gw_id}")],
+            [
+                InlineKeyboardButton(text="⬅️ ফিরে যান", callback_data=f"gw_ctrl:view:{gw_id}"),
+                InlineKeyboardButton(text="🏠 মূল মেনু", callback_data="admin:home"),
+            ],
         ]
     )
 
@@ -281,7 +302,12 @@ def add_priority_usernames_keyboard(gw_id: int, count: int) -> InlineKeyboardMar
                 )
             ]
         )
-    rows.append([InlineKeyboardButton(text="❌ বাতিল", callback_data=f"gw_ctrl:view:{gw_id}")])
+    rows.append(
+        [
+            InlineKeyboardButton(text="⬅️ ফিরে যান", callback_data=f"gw_ctrl:view:{gw_id}"),
+            InlineKeyboardButton(text="🏠 মূল মেনু", callback_data="admin:home"),
+        ]
+    )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -289,7 +315,10 @@ def recheck_add_usernames_keyboard(gw_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="🔄 রিচেক করে ইউজারনেম যোগ করুন", callback_data=f"gw_ctrl:recheck_users:{gw_id}")],
-            [InlineKeyboardButton(text="❌ বাতিল", callback_data=f"gw_ctrl:view:{gw_id}")],
+            [
+                InlineKeyboardButton(text="⬅️ ফিরে যান", callback_data=f"gw_ctrl:view:{gw_id}"),
+                InlineKeyboardButton(text="🏠 মূল মেনু", callback_data="admin:home"),
+            ],
         ]
     )
 
@@ -298,7 +327,10 @@ def delete_confirm_keyboard(gw_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="✅ হ্যাঁ, স্থায়ীভাবে ডিলিট করুন", callback_data=f"gw_ctrl:del_yes:{gw_id}")],
-            [InlineKeyboardButton(text="❌ বাতিল", callback_data=f"gw_ctrl:view:{gw_id}")],
+            [
+                InlineKeyboardButton(text="❌ বাতিল", callback_data=f"gw_ctrl:view:{gw_id}"),
+                InlineKeyboardButton(text="🏠 মূল মেনু", callback_data="admin:home"),
+            ],
         ]
     )
 
@@ -317,6 +349,7 @@ def user_join_channels_keyboard(gw: Giveaway) -> InlineKeyboardMarkup:
         if invite_link:
             rows.append([InlineKeyboardButton(text=btn_label, url=invite_link)])
     rows.append([InlineKeyboardButton(text="✅ চেক ও ভেরিফাই", callback_data=f"claim:verify:{gw.id}")])
+    rows.append([InlineKeyboardButton(text="🏠 মূল মেনু", callback_data="user:home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -329,12 +362,18 @@ def user_claim_now_keyboard(gw: Giveaway) -> InlineKeyboardMarkup:
                     text=f"🎁 এখনই ক্লেইম করুন — আপনার {amount_str}",
                     callback_data=f"claim:start:{gw.id}",
                 )
-            ]
+            ],
+            [InlineKeyboardButton(text="🏠 মূল মেনু", callback_data="user:home")],
         ]
     )
 
 
 def user_cancel_claim_keyboard(gw_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="❌ বাতিল", callback_data=f"claim:cancel:{gw_id}")]]
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="❌ বাতিল", callback_data=f"claim:cancel:{gw_id}"),
+                InlineKeyboardButton(text="🏠 মূল মেনু", callback_data="user:home"),
+            ]
+        ]
     )

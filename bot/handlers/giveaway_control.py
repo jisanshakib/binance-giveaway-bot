@@ -11,6 +11,7 @@ from aiogram.types import CallbackQuery, Message
 
 from blockchain.bsc_service import BSCService
 from bot.formatters import (
+    build_giveaway_deep_link,
     format_balance_report,
     format_giveaway_control_card,
     format_giveaway_share_post,
@@ -24,6 +25,7 @@ from bot.keyboards import (
     delete_confirm_keyboard,
     giveaway_control_keyboard,
     giveaway_list_keyboard,
+    giveaway_share_post_keyboard,
     recheck_add_slots_keyboard,
     recheck_add_usernames_keyboard,
 )
@@ -137,10 +139,12 @@ async def cb_share_post(
 
     await callback.answer("শেয়ার করার পোস্ট নিচে পাঠানো হয়েছে!")
     bot_username = await repo.cache.get_bot_username(bot)
+    share_link = build_giveaway_deep_link(bot_username, gw.public_code)
     await callback.message.answer(  # type: ignore[union-attr]
         format_giveaway_share_post(gw, bot_username),
         parse_mode="HTML",
         disable_web_page_preview=True,
+        reply_markup=giveaway_share_post_keyboard(gw, share_link),
     )
 
 

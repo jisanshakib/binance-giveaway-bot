@@ -25,6 +25,7 @@ from bot.keyboards import (
     cancel_to_home_keyboard,
     create_channels_keyboard,
     create_mode_keyboard,
+    giveaway_share_post_keyboard,
     launched_giveaway_keyboard,
     prelaunch_balance_keyboard,
     priority_usernames_keyboard,
@@ -620,12 +621,11 @@ async def cb_check_prelaunch_balance(
         await safe_edit_or_send(
             callback.message,  # type: ignore[arg-type]
             f"🚀 <b>ধাপ ৬/৬ — গিভঅ্যাওয়ে #{gw.id} এখন লাইভ!</b>\n\n"
-            + format_balance_report(report, heading="✅ যাচাইকৃত BSC পে-আউট ব্যালেন্স")
-            + f"\n\n🔗 <b>ডিরেক্ট গিভঅ্যাওয়ে লিংক:</b>\n<code>{escape(share_link)}</code>",
+            + format_balance_report(report, heading="✅ যাচাইকৃত BSC পে-আউট ব্যালেন্স"),
             reply_markup=launched_giveaway_keyboard(gw.id, share_link),
         )
 
-        # Send a clean ready-to-forward giveaway post right below
+        # Send a clean ready-to-forward giveaway post right below (inline claim button, no raw URL at bottom)
         await callback.message.answer(  # type: ignore[union-attr]
             "👇 <b>চ্যানেলে ফরওয়ার্ড করার জন্য রেডি পোস্ট:</b>",
             parse_mode="HTML",
@@ -634,4 +634,5 @@ async def cb_check_prelaunch_balance(
             share_post,
             parse_mode="HTML",
             disable_web_page_preview=True,
+            reply_markup=giveaway_share_post_keyboard(gw, share_link),
         )

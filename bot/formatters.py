@@ -109,9 +109,8 @@ def build_giveaway_deep_link(bot_username: str, public_code: str) -> str:
     return f"https://t.me/{bot_username}?start=gw_{public_code}"
 
 
-def format_giveaway_share_post(gw: Giveaway, bot_username: str) -> str:
-    """Ready-to-forward Bangla giveaway announcement post for Telegram channels."""
-    link = build_giveaway_deep_link(bot_username, gw.public_code)
+def format_giveaway_share_post(gw: Giveaway, bot_username: str = "") -> str:
+    """Ready-to-forward Bangla giveaway announcement post (claim link lives cleanly on its inline button)."""
     mode_label = "⚡ FCFS (আগে আসলে আগে পাবেন)" if gw.mode == "FCFS" else "⭐ Priority (নির্বাচিত তালিকা)"
     total_pool = format_usd(gw.total_budget_usd)
     reward_str = format_usd(gw.reward_amount_usd)
@@ -123,12 +122,31 @@ def format_giveaway_share_post(gw: Giveaway, bot_username: str) -> str:
         f"🏆 <b>মোট প্রাইজ পুল:</b> {total_pool} ({gw.total_slots} জন বিজয়ী)\n"
         f"⚙️ <b>মোড:</b> {mode_label}\n"
         f"⚡ <b>পেআউট:</b> ইনস্ট্যান্ট অটো-পেআউট (BSC)\n\n"
-        f"👇 <b>আপনার {reward_str} ক্লেইম করতে নিচের লিংকে ক্লিক করুন:</b>\n"
-        f"{escape(link)}"
+        f"👇 <b>আপনার {reward_str} ক্লেইম করতে নিচের বাটনে ক্লিক করুন!</b>"
     )
 
 
-def format_giveaway_control_card(analytics: GiveawayAnalytics, bot_username: str) -> str:
+def _format_user_list_preview(items: Sequence[str], *, empty_text: str, max_items: int = 50, max_chars: int = 1200) -> str:
+    """Format a comma-separated HTML-escaped username list safely within Telegram message bounds."""
+    if not items:
+        return f"<i>{empty_text}</i>"
+    rendered: list[str] = []
+    total_len = 0
+    for item in items[:max_items]:
+        piece = escape(item)
+        added_len = len(piece) + (2 if rendered else 0)
+        if rendered and total_len + added_len > max_chars:
+            break
+        rendered.append(piece)
+        total_len += added_len
+    out = ", ".join(rendered)
+    remaining = len(items) - len(rendered)
+    if remaining > 0:
+        out += f" ... (+আরও {remaining} জন)"
+    return out
+
+
+def format_giveaway_control_card(analytics: GiveawayAnalytics, bot_username: str = "") -> str:
     """Format the live Bangla Giveaway Control analytics view for both FCFS and Priority modes."""
     gw = analytics.giveaway
     status_badges = {
@@ -139,7 +157,6 @@ def format_giveaway_control_card(analytics: GiveawayAnalytics, bot_username: str
     }
     status_str = status_badges.get(gw.status, gw.status)
     mode_str = "⚡ FCFS" if gw.mode == "FCFS" else "⭐ Priority"
-    link = build_giveaway_deep_link(bot_username, gw.public_code)
 
     lines = [
         f"📊 <b>গিভঅ্যাওয়ে কন্ট্রোল — #{gw.id}</b>",
@@ -150,38 +167,40 @@ def format_giveaway_control_card(analytics: GiveawayAnalytics, bot_username: str
         "",
         "📈 <b>লাইভ স্লট স্ট্যাটাস:</b>",
         f"• <b>মোট স্লট:</b> {gw.total_slots}",
-        f"• <b>ক্লেইম হয়েছে:</b> {gw.claimed_slots}",
+        f"• <b>ক্লেইম হয়েছে:</b> {gw.claimed_slots} জন",
         f"• <b>বাকি আছে:</b> {gw.remaining_slots}",
     ]
     if analytics.processing_count > 0:
         lines.append(f"• ⏳ <b>প্রসেসিং চলছে:</b> {analytics.processing_count}")
 
     if gw.mode == "PRIORITY":
+        claimed_handles = [f"@{u}" for u in analytics.claimed_usernames]
+        pending_handles = [f"@{u}" for u in analytics.pending_usernames]
         lines.append("")
-        claimed_display = (
-            ", ".join(f"@{escape(u)}" for u in analytics.claimed_usernames[:40])
-            if analytics.claimed_usernames
-            else "এখনও কেউ ক্লেইম করেনি"
-        )
-        if len(analytics.claimed_usernames) > 40:
-            claimed_display += f" ... (+{len(analytics.claimed_usernames) - 40} জন)"
-
-        pending_display = (
-            ", ".join(f"@{escape(u)}" for u in analytics.pending_usernames[:40])
-            if analytics.pending_usernames
-            else "কেউ বাকি নেই (সবাই ক্লেইম করেছে!)"
-        )
-        if len(analytics.pending_usernames) > 40:
-            pending_display += f" ... (+{len(analytics.pending_usernames) - 40} জন)"
-
-        lines.append(f"✅ <b>ক্লেইম করেছে ({len(analytics.claimed_usernames)} জন):</b>")
-        lines.append(claimed_display)
+        lines.append(f"✅ <b>ক্লেইম করেছেন ({len(claimed_handles)} জন):</b>")
+        lines.append(_format_user_list_preview(claimed_handles, empty_text="এখনও কেউ ক্লেইম করেননি।"))
         lines.append("")
-        lines.append(f"⏳ <b>বাকি আছে ({len(analytics.pending_usernames)} জন):</b>")
-        lines.append(pending_display)
+        lines.append(f"⏳ <b>এখনও ক্লেইম করেননি ({len(pending_handles)} জন):</b>")
+        lines.append(
+            _format_user_list_preview(
+                pending_handles,
+                empty_text="কেউ বাকি নেই (সবাই ক্লেইম করেছেন!)",
+            )
+        )
+    else:
+        # FCFS mode: display claimed user count + usernames (with clean fallback if no username)
+        claimed_list = analytics.fcfs_claimed_users
+        if not claimed_list and analytics.paid_claims:
+            claimed_list = [
+                f"@{c.username.lstrip('@')}"
+                if c.username
+                else (f"{c.full_name.strip()} (ID:{c.user_id})" if c.full_name and c.full_name.strip() else f"User {c.user_id}")
+                for c in analytics.paid_claims
+            ]
+        lines.append("")
+        lines.append(f"✅ <b>ক্লেইম করেছেন ({len(claimed_list)} জন):</b>")
+        lines.append(_format_user_list_preview(claimed_list, empty_text="এখনও কেউ ক্লেইম করেননি।"))
 
-    lines.append("")
-    lines.append(f"🔗 <b>শেয়ার লিংক:</b>\n<code>{escape(link)}</code>")
     return "\n".join(lines)
 
 

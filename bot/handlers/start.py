@@ -626,8 +626,22 @@ async def msg_btn_how_to_claim(
 
 
 # ------------------------------------------------------------------
-# Inline Admin Menu Callback (Preserved for inline back/cancel buttons)
+# Inline Home Callbacks (Always-Available Homepage Return)
 # ------------------------------------------------------------------
+@router.callback_query(F.data == "user:home")
+async def cb_user_home(
+    callback: CallbackQuery,
+    admin: Admin | None,
+    repo: GiveawayRepository,
+    baw_service: BawWalletService,
+    state: FSMContext,
+) -> None:
+    await _cancel_wallet_pairing_if_active(admin=admin, repo=repo, baw_service=baw_service, state=state)
+    await state.clear()
+    await callback.answer()
+    await _send_home_screen(callback.message, admin)  # type: ignore[arg-type]
+
+
 @router.callback_query(F.data.in_({"admin:home", "admin:cancel"}))
 async def cb_admin_home(
     callback: CallbackQuery,

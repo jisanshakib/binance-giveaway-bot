@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
 from enum import Enum
@@ -60,6 +60,7 @@ class GiveawayAnalytics:
     processing_count: int
     claimed_usernames: list[str]
     pending_usernames: list[str]
+    fcfs_claimed_users: list[str] = field(default_factory=list)
 
 
 class GiveawayRepository:
@@ -667,6 +668,7 @@ class GiveawayRepository:
 
             claimed_usernames: list[str] = []
             pending_usernames: list[str] = []
+            fcfs_claimed_users: list[str] = []
             if gw.mode == "PRIORITY":
                 claimed_set = {
                     c.username.lstrip("@").lower()
@@ -679,6 +681,15 @@ class GiveawayRepository:
                         claimed_usernames.append(norm)
                     else:
                         pending_usernames.append(norm)
+            else:
+                # FCFS mode: preserve chronological claim order with @username or clean fallback
+                for c in active_claims:
+                    if c.username:
+                        fcfs_claimed_users.append(f"@{c.username.lstrip('@')}")
+                    elif c.full_name and c.full_name.strip():
+                        fcfs_claimed_users.append(f"{c.full_name.strip()} (ID:{c.user_id})")
+                    else:
+                        fcfs_claimed_users.append(f"User {c.user_id}")
 
             analytics = GiveawayAnalytics(
                 giveaway=gw,
@@ -686,6 +697,7 @@ class GiveawayRepository:
                 processing_count=processing_count,
                 claimed_usernames=claimed_usernames,
                 pending_usernames=pending_usernames,
+                fcfs_claimed_users=fcfs_claimed_users,
             )
         self._cache.set(cache_key, analytics, self._cache.GIVEAWAY_ANALYTICS_TTL)
         return analytics
