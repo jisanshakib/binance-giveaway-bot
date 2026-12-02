@@ -6,6 +6,7 @@ import asyncio
 import logging
 import ssl
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
@@ -20,8 +21,13 @@ class DatabaseManager:
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
+        # Disable BOTH asyncpg's internal cache (statement_cache_size=0) AND SQLAlchemy's
+        # asyncpg dialect cache (prepared_statement_cache_size=0) + unique statement names
+        # to eliminate DuplicatePreparedStatementError on Supabase PgBouncer/Supavisor poolers.
         connect_args: dict[str, Any] = {
-            "statement_cache_size": settings.db_statement_cache_size,
+            "statement_cache_size": 0,
+            "prepared_statement_cache_size": 0,
+            "prepared_statement_name_func": lambda: f"__asyncpg_{uuid4().hex}__",
             "timeout": 15,
             "command_timeout": 30,
             "server_settings": {"application_name": "binance_giveaway_bot"},
