@@ -82,23 +82,38 @@ class DatabaseManager:
             )
         logger.info("Database tables and columns verified/initialized.")
 
-    async def health_check(self, timeout: float = 2.5) -> bool:
-        """Run a fast, timeout-bounded SELECT 1 query for UptimeRobot / Railway / Render health checks."""
+    async def ping_status(self, timeout: float = 1.8) -> tuple[bool, float, str | None]:
+        """Run a lightweight, strictly timeout-bounded SELECT 1 probe for Render & UptimeRobot.
+
+        Uses the pooler-safe asyncpg engine (`statement_cache_size=0`, `prepared_statement_cache_size=0`)
+        and never raises unhandled exceptions.
+        """
+        import time
         from sqlalchemy import text
 
-        async def _ping() -> bool:
-            async with self.session_factory() as session:
-                await session.execute(text("SELECT 1"))
-            return True
+        started = time.monotonic()
+
+        async def _ping() -> None:
+            async with self.engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
 
         try:
-            return await asyncio.wait_for(_ping(), timeout=timeout)
+            await asyncio.wait_for(_ping(), timeout=timeout)
+            latency_ms = round((time.monotonic() - started) * 1000.0, 2)
+            return True, latency_ms, None
         except asyncio.TimeoutError:
-            logger.warning("Database health check timed out after %.1fs.", timeout)
-            return False
+            latency_ms = round((time.monotonic() - started) * 1000.0, 2)
+            logger.warning("Database health check timed out after %.2fs.", timeout)
+            return False, latency_ms, f"timeout after {timeout:.1f}s"
         except Exception as exc:
-            logger.error("Database health check failed: %s", exc)
-            return False
+            latency_ms = round((time.monotonic() - started) * 1000.0, 2)
+            logger.warning("Database health check failed: %s", exc)
+            return False, latency_ms, type(exc).__name__
+
+    async def health_check(self, timeout: float = 1.8) -> bool:
+        """Backward-compatible boolean wrapper around `ping_status`."""
+        ok, _, _ = await self.ping_status(timeout=timeout)
+        return ok
 
     async def close(self) -> None:
         await self.engine.dispose()

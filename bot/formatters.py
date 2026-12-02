@@ -1,4 +1,4 @@
-"""HTML message formatters for USD currency, balance reports, analytics, and ready-to-forward winner posts."""
+"""Bangla HTML message formatters for USD currency, balance reports, analytics, and ready-to-forward winner posts."""
 
 from __future__ import annotations
 
@@ -51,7 +51,6 @@ async def safe_edit_or_send(
 def format_usd(amount: Decimal | float | int | str) -> str:
     """Always display amounts in clean USD ($) format (e.g., $0.10, $0.50, $2.00)."""
     dec = Decimal(str(amount))
-    # Keep at least 2 decimal places; show up to 4 if sub-cent precision is present
     normalized = dec.normalize()
     exponent = normalized.as_tuple().exponent
     if isinstance(exponent, int) and exponent < -2:
@@ -76,32 +75,32 @@ def masked_winner_wallet(address: str) -> str:
     return f"{addr[:5]}...{addr[-3:]}"
 
 
-def format_balance_report(report: WalletBalanceReport, heading: str = "💰 Payment Wallet Check") -> str:
-    """Format live BSC USDT & BNB balance check with exact shortfalls when insufficient."""
+def format_balance_report(report: WalletBalanceReport, heading: str = "💰 ওয়ালেট ব্যালেন্স চেক") -> str:
+    """Format live BSC USDT & BNB balance check in Bangla with exact shortfalls when insufficient."""
     usdt_icon = "✅" if report.is_usdt_sufficient else "❌"
     bnb_icon = "✅" if report.is_bnb_sufficient else "❌"
 
     lines = [
         f"<b>{escape(heading)}</b>",
-        f"🏦 Wallet: <code>{escape(report.wallet_address)}</code>",
-        f"🌐 Network: BNB Smart Chain (BEP20 • {report.usdt_decimals} decimals)",
+        f"🏦 ওয়ালেট: <code>{escape(report.wallet_address)}</code>",
+        f"🌐 নেটওয়ার্ক: BSC (BEP20 USDT)",
         "",
-        f"{usdt_icon} <b>USDT Balance:</b> {format_usd(report.usdt_balance)} / Required: {format_usd(report.required_usdt)}",
-        f"{bnb_icon} <b>BNB Gas Balance:</b> {report.bnb_balance:.6f} BNB / Est. Required: {report.required_bnb:.6f} BNB (~{report.gas_price_gwei} Gwei for {report.slots_checked} tx)",
+        f"{usdt_icon} <b>USDT ব্যালেন্স:</b> {format_usd(report.usdt_balance)} / প্রয়োজন: {format_usd(report.required_usdt)}",
+        f"{bnb_icon} <b>BNB গ্যাস ব্যালেন্স:</b> {report.bnb_balance:.6f} BNB / আনুমানিক প্রয়োজন: {report.required_bnb:.6f} BNB ({report.slots_checked} টি পেআউট)",
     ]
 
     if not report.is_sufficient:
         lines.append("")
-        lines.append("⚠️ <b>Insufficient Funds — Launch/Scaling Blocked:</b>")
+        lines.append("⚠️ <b>পর্যাপ্ত ব্যালেন্স নেই:</b>")
         if not report.is_usdt_sufficient:
-            lines.append(f"• Please deposit at least <b>{format_usd(report.usdt_shortfall)}</b> more BEP20 USDT.")
+            lines.append(f"• আরও কমপক্ষে <b>{format_usd(report.usdt_shortfall)}</b> BEP20 USDT ডিপোজিট করুন।")
         if not report.is_bnb_sufficient:
-            lines.append(f"• Please deposit at least <b>{report.bnb_shortfall:.6f} BNB</b> more for BSC gas.")
+            lines.append(f"• গ্যাসের জন্য আরও কমপক্ষে <b>{report.bnb_shortfall:.6f} BNB</b> ডিপোজিট করুন।")
         lines.append("")
-        lines.append(f"📥 Deposit Address (BEP20):\n<code>{escape(report.wallet_address)}</code>")
+        lines.append(f"📥 ডিপোজিট অ্যাড্রেস (BEP20):\n<code>{escape(report.wallet_address)}</code>")
     else:
         lines.append("")
-        lines.append("✅ <b>Wallet balance verified and sufficient!</b>")
+        lines.append("✅ <b>ওয়ালেট ব্যালেন্স পর্যাপ্ত এবং যাচাইকৃত!</b>")
 
     return "\n".join(lines)
 
@@ -111,78 +110,78 @@ def build_giveaway_deep_link(bot_username: str, public_code: str) -> str:
 
 
 def format_giveaway_share_post(gw: Giveaway, bot_username: str) -> str:
-    """Ready-to-forward giveaway announcement post for Telegram channels."""
+    """Ready-to-forward Bangla giveaway announcement post for Telegram channels."""
     link = build_giveaway_deep_link(bot_username, gw.public_code)
-    mode_label = "⚡ First Come First Serve (FCFS)" if gw.mode == "FCFS" else "⭐ Priority Exclusive"
+    mode_label = "⚡ FCFS (আগে আসলে আগে পাবেন)" if gw.mode == "FCFS" else "⭐ Priority (নির্বাচিত তালিকা)"
     total_pool = format_usd(gw.total_budget_usd)
     reward_str = format_usd(gw.reward_amount_usd)
 
     return (
-        f"🎉 <b>LIVE BEP20 USDT GIVEAWAY!</b> 🎉\n\n"
-        f"🏷 <b>Campaign:</b> {escape(gw.title)}\n"
-        f"💵 <b>Reward Per User:</b> <b>{reward_str}</b> (BEP20 USDT)\n"
-        f"🏆 <b>Total Prize Pool:</b> {total_pool} ({gw.total_slots} Winners)\n"
-        f"⚙️ <b>Mode:</b> {mode_label}\n"
-        f"⚡ <b>Payout:</b> Instant Auto-Payout on BNB Smart Chain (BSC)\n\n"
-        f"👇 <b>Click below to verify &amp; claim your {reward_str}:</b>\n"
+        f"🎉 <b>লাইভ BEP20 USDT গিভঅ্যাওয়ে!</b> 🎉\n\n"
+        f"🏷 <b>ক্যাম্পেইন:</b> {escape(gw.title)}\n"
+        f"💵 <b>প্রতি ইউজার রিওয়ার্ড:</b> <b>{reward_str}</b> (BEP20 USDT)\n"
+        f"🏆 <b>মোট প্রাইজ পুল:</b> {total_pool} ({gw.total_slots} জন বিজয়ী)\n"
+        f"⚙️ <b>মোড:</b> {mode_label}\n"
+        f"⚡ <b>পেআউট:</b> ইনস্ট্যান্ট অটো-পেআউট (BSC)\n\n"
+        f"👇 <b>আপনার {reward_str} ক্লেইম করতে নিচের লিংকে ক্লিক করুন:</b>\n"
         f"{escape(link)}"
     )
 
 
 def format_giveaway_control_card(analytics: GiveawayAnalytics, bot_username: str) -> str:
-    """Format the live Giveaway Control analytics view for both FCFS and Priority modes."""
+    """Format the live Bangla Giveaway Control analytics view for both FCFS and Priority modes."""
     gw = analytics.giveaway
     status_badges = {
-        "ACTIVE": "🟢 ACTIVE",
-        "PAUSED": "⏸ PAUSED",
-        "COMPLETED": "🏁 COMPLETED",
-        "DELETED": "🗑 DELETED",
+        "ACTIVE": "🟢 চলমান",
+        "PAUSED": "⏸ পজড",
+        "COMPLETED": "🏁 সম্পন্ন",
+        "DELETED": "🗑 ডিলিটেড",
     }
     status_str = status_badges.get(gw.status, gw.status)
     mode_str = "⚡ FCFS" if gw.mode == "FCFS" else "⭐ Priority"
     link = build_giveaway_deep_link(bot_username, gw.public_code)
 
     lines = [
-        f"📊 <b>Giveaway Control — #{gw.id}</b>",
-        f"🏷 <b>Title:</b> {escape(gw.title)}",
-        f"📌 <b>Status:</b> {status_str} | <b>Mode:</b> {mode_str}",
-        f"💵 <b>Reward:</b> {format_usd(gw.reward_amount_usd)} / user (Total: {format_usd(gw.total_budget_usd)})",
-        f"📢 <b>Required Channels:</b> {len(gw.required_channels or [])}",
+        f"📊 <b>গিভঅ্যাওয়ে কন্ট্রোল — #{gw.id}</b>",
+        f"🏷 <b>নাম:</b> {escape(gw.title)}",
+        f"📌 <b>স্ট্যাটাস:</b> {status_str} | <b>মোড:</b> {mode_str}",
+        f"💵 <b>রিওয়ার্ড:</b> {format_usd(gw.reward_amount_usd)} / জন (মোট: {format_usd(gw.total_budget_usd)})",
+        f"📢 <b>প্রয়োজনীয় চ্যানেল:</b> {len(gw.required_channels or [])} টি",
         "",
-        "📈 <b>Live Slot Analytics:</b>",
-        f"• <b>Total Slots:</b> {gw.total_slots}",
-        f"• <b>Claimed Count:</b> {gw.claimed_slots}",
-        f"• <b>Remaining Slots:</b> {gw.remaining_slots}",
+        "📈 <b>লাইভ স্লট স্ট্যাটাস:</b>",
+        f"• <b>মোট স্লট:</b> {gw.total_slots}",
+        f"• <b>ক্লেইম হয়েছে:</b> {gw.claimed_slots}",
+        f"• <b>বাকি আছে:</b> {gw.remaining_slots}",
     ]
     if analytics.processing_count > 0:
-        lines.append(f"• ⏳ <b>Payouts In-Flight:</b> {analytics.processing_count}")
+        lines.append(f"• ⏳ <b>প্রসেসিং চলছে:</b> {analytics.processing_count}")
 
     if gw.mode == "PRIORITY":
         lines.append("")
         claimed_display = (
             ", ".join(f"@{escape(u)}" for u in analytics.claimed_usernames[:40])
             if analytics.claimed_usernames
-            else "None yet"
+            else "এখনও কেউ ক্লেইম করেনি"
         )
         if len(analytics.claimed_usernames) > 40:
-            claimed_display += f" ... (+{len(analytics.claimed_usernames) - 40} more)"
+            claimed_display += f" ... (+{len(analytics.claimed_usernames) - 40} জন)"
 
         pending_display = (
             ", ".join(f"@{escape(u)}" for u in analytics.pending_usernames[:40])
             if analytics.pending_usernames
-            else "None (All claimed!)"
+            else "কেউ বাকি নেই (সবাই ক্লেইম করেছে!)"
         )
         if len(analytics.pending_usernames) > 40:
-            pending_display += f" ... (+{len(analytics.pending_usernames) - 40} more)"
+            pending_display += f" ... (+{len(analytics.pending_usernames) - 40} জন)"
 
-        lines.append(f"✅ <b>Claimed Usernames ({len(analytics.claimed_usernames)}):</b>")
+        lines.append(f"✅ <b>ক্লেইম করেছে ({len(analytics.claimed_usernames)} জন):</b>")
         lines.append(claimed_display)
         lines.append("")
-        lines.append(f"⏳ <b>Pending Usernames ({len(analytics.pending_usernames)}):</b>")
+        lines.append(f"⏳ <b>বাকি আছে ({len(analytics.pending_usernames)} জন):</b>")
         lines.append(pending_display)
 
     lines.append("")
-    lines.append(f"🔗 <b>Share Link:</b>\n<code>{escape(link)}</code>")
+    lines.append(f"🔗 <b>শেয়ার লিংক:</b>\n<code>{escape(link)}</code>")
     return "\n".join(lines)
 
 
@@ -193,32 +192,32 @@ def format_winner_report_chunks(
     bscscan_base_url: str,
     is_early_delete: bool = False,
 ) -> list[str]:
-    """Generate ready-to-forward Verified Winners & Payout Proof Post(s) under Telegram's 4096-char limit."""
+    """Generate ready-to-forward Bangla Verified Winners & Payout Proof Post(s) under 4096 chars."""
     total_paid = sum((Decimal(c.amount_usd) for c in paid_claims), Decimal("0"))
     base_url = bscscan_base_url.rstrip("/")
 
     if is_early_delete:
         header = (
-            f"📋 <b>GIVEAWAY EARLY SETTLEMENT — VERIFIED PAYOUTS</b>\n\n"
-            f"🏷 <b>Campaign:</b> {escape(gw.title)}\n"
-            f"💵 <b>Reward:</b> {format_usd(gw.reward_amount_usd)} / winner (BEP20 USDT)\n"
-            f"👥 <b>Paid Winners:</b> {len(paid_claims)} / {gw.total_slots} slots\n"
-            f"💰 <b>Total Distributed:</b> {format_usd(total_paid)}\n"
-            f"🌐 <b>Network:</b> BNB Smart Chain (BSC)\n\n"
-            f"<b>🏆 Verified Winners &amp; Tx Proofs:</b>\n"
+            f"📋 <b>গিভঅ্যাওয়ে আর্লি সেটেলমেন্ট — পেআউট রিপোর্ট</b>\n\n"
+            f"🏷 <b>ক্যাম্পেইন:</b> {escape(gw.title)}\n"
+            f"💵 <b>রিওয়ার্ড:</b> {format_usd(gw.reward_amount_usd)} / বিজয়ী (BEP20 USDT)\n"
+            f"👥 <b>পেআউট পেয়েছে:</b> {len(paid_claims)} / {gw.total_slots} জন\n"
+            f"💰 <b>মোট প্রদান:</b> {format_usd(total_paid)}\n"
+            f"🌐 <b>নেটওয়ার্ক:</b> BNB Smart Chain (BSC)\n\n"
+            f"<b>🏆 ভেরিফায়েড বিজয়ী ও Tx প্রুফ:</b>\n"
         )
     else:
         header = (
-            f"🏆 <b>GIVEAWAY COMPLETED — VERIFIED WINNERS &amp; PAYOUT PROOF</b> 🏆\n\n"
-            f"🏷 <b>Campaign:</b> {escape(gw.title)}\n"
-            f"💵 <b>Reward:</b> {format_usd(gw.reward_amount_usd)} / winner (BEP20 USDT)\n"
-            f"👥 <b>Total Winners:</b> {len(paid_claims)} / {gw.total_slots} (100% Completed)\n"
-            f"💰 <b>Total Distributed:</b> {format_usd(total_paid)}\n"
-            f"🌐 <b>Network:</b> BNB Smart Chain (BSC)\n\n"
-            f"<b>✅ Verified Payout List:</b>\n"
+            f"🏆 <b>গিভঅ্যাওয়ে সম্পন্ন — ভেরিফায়েড বিজয়ী ও পেআউট প্রুফ</b> 🏆\n\n"
+            f"🏷 <b>ক্যাম্পেইন:</b> {escape(gw.title)}\n"
+            f"💵 <b>রিওয়ার্ড:</b> {format_usd(gw.reward_amount_usd)} / বিজয়ী (BEP20 USDT)\n"
+            f"👥 <b>মোট বিজয়ী:</b> {len(paid_claims)} / {gw.total_slots} (১০০% সম্পন্ন)\n"
+            f"💰 <b>মোট প্রদান:</b> {format_usd(total_paid)}\n"
+            f"🌐 <b>নেটওয়ার্ক:</b> BNB Smart Chain (BSC)\n\n"
+            f"<b>✅ ভেরিফায়েড পেআউট তালিকা:</b>\n"
         )
 
-    footer = "\n\n⚡ <i>All payouts verified on-chain via BNB Smart Chain (BEP20 USDT).</i>"
+    footer = "\n\n⚡ <i>সকল পেআউট BNB Smart Chain (BEP20 USDT)-এ অন-চেইন ভেরিফায়েড।</i>"
 
     winner_lines: list[str] = []
     for idx, c in enumerate(paid_claims, start=1):
@@ -229,11 +228,11 @@ def format_winner_report_chunks(
             tx_url = f"{base_url}/tx/{c.tx_hash}"
             tx_link = f'<a href="{escape(tx_url)}">BscScan Tx</a>'
         else:
-            tx_link = "Verified"
+            tx_link = "ভেরিফায়েড"
         winner_lines.append(f"{idx}. {handle} — <b>{amt}</b> | <code>{wallet_masked}</code> | {tx_link}")
 
     if not winner_lines:
-        return [header + "No payouts completed." + footer]
+        return [header + "কোনো পেআউট সম্পন্ন হয়নি।" + footer]
 
     chunks: list[str] = []
     current = header
@@ -243,7 +242,7 @@ def format_winner_report_chunks(
         candidate = current + line + "\n"
         if len(candidate) + len(footer) > max_len:
             chunks.append(current.rstrip())
-            current = f"<b>🏆 Verified Winners (continued):</b>\n{line}\n"
+            current = f"<b>🏆 ভেরিফায়েড বিজয়ী (চলমান):</b>\n{line}\n"
         else:
             current = candidate
 

@@ -105,21 +105,21 @@ def parse_usd_amount(
     """Parse a USD amount string like '$0.50', '0.05', '2', '1.25' into a clean Decimal."""
     cleaned = raw_text.strip().replace("$", "").replace(",", "").replace("USDT", "").replace("usdt", "").strip()
     if not cleaned:
-        raise ValueError("Please enter a valid USD amount (e.g. 0.10, 0.50, 2.00).")
+        raise ValueError("সঠিক USD পরিমাণ লিখুন (যেমন: 0.10, 0.50, 2.00)।")
     try:
         value = Decimal(cleaned)
     except InvalidOperation as exc:
-        raise ValueError("Invalid number format. Example: `0.25` or `1.50`.") from exc
+        raise ValueError("সংখ্যার ফরম্যাট সঠিক নয়। উদাহরণ: 0.25 বা 1.50।") from exc
 
     if not value.is_finite() or value <= 0:
-        raise ValueError("Reward amount must be greater than $0.00.")
+        raise ValueError("রিওয়ার্ডের পরিমাণ অবশ্যই $0.00 এর বেশি হতে হবে।")
 
     # Quantize to 6 decimal places max (USDT precision safety)
     value = value.quantize(Decimal("0.000001"), rounding=ROUND_DOWN)
     if value < min_amount:
-        raise ValueError(f"Minimum reward amount is ${min_amount:.2f}.")
+        raise ValueError(f"সর্বনিম্ন রিওয়ার্ড পরিমাণ ${min_amount:.2f}।")
     if value > max_amount:
-        raise ValueError(f"Maximum reward amount is ${max_amount:,.2f}.")
+        raise ValueError(f"সর্বোচ্চ রিওয়ার্ড পরিমাণ ${max_amount:,.2f}।")
     return value
 
 
@@ -127,10 +127,10 @@ def parse_positive_int(raw_text: str, *, min_value: int = 1, max_value: int = 10
     """Parse a positive integer slot count."""
     cleaned = raw_text.strip().replace(",", "").lstrip("+")
     if not cleaned.isdigit():
-        raise ValueError("Please enter a valid whole number (e.g. `50`).")
+        raise ValueError("সঠিক পূর্ণ সংখ্যা লিখুন (যেমন: 50)।")
     val = int(cleaned)
     if val < min_value or val > max_value:
-        raise ValueError(f"Value must be between {min_value} and {max_value:,}.")
+        raise ValueError(f"সংখ্যাটি অবশ্যই {min_value} থেকে {max_value:,} এর মধ্যে হতে হবে।")
     return val
 
 
@@ -208,13 +208,13 @@ def parse_channel_input(raw_text: str) -> list[ParsedChannelInput]:
         # Case 5: invite link only (cannot resolve chat_id without ID)
         if TME_INVITE_RE.match(first):
             raise ValueError(
-                "For private channels, please send the Channel ID and Invite Link together, e.g.:\n"
-                "`-1001234567890 | https://t.me/+YourInviteLink`"
+                "প্রাইভেট চ্যানেলের জন্য চ্যানেল ID ও ইনভাইট লিংক একসাথে পাঠান, যেমন:\n"
+                "-1001234567890 | https://t.me/+YourInviteLink"
             )
 
         raise ValueError(
-            f"Unrecognized channel format: `{line}`\n"
-            "Send `@channel_username`, `https://t.me/channel_username`, or `-1001234567890 | https://t.me/+invite`."
+            f"চ্যানেল ফরম্যাট সঠিক নয়: {line}\n"
+            "@channel_username, https://t.me/channel_username অথবা -1001234567890 | https://t.me/+invite পাঠান।"
         )
 
     return results

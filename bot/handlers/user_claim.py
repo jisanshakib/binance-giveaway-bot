@@ -17,16 +17,41 @@ from bot.keyboards import (
     user_join_channels_keyboard,
 )
 from bot.states import UserClaimStates
+from bot.validators import is_valid_bsc_address
 from config import Settings
 from database.models import Giveaway
-from database.repository import ClaimReserveStatus, GiveawayRepository
-from bot.validators import is_valid_bsc_address
+from database.repository import ClaimReserveResult, ClaimReserveStatus, GiveawayRepository
 from utils.cache import BotCache
 
 logger = logging.getLogger(__name__)
 router = Router(name="user_claim")
 
 JOIN_CHANNELS_PROMPT_BN = "⚠️ এই চ্যানেলগুলোতে জয়েন করে আসুন:"
+
+
+def _eligibility_alert_bn(result: ClaimReserveResult) -> str:
+    """Return a concise Bangla alert message for non-eligible claim statuses."""
+    if result.status == ClaimReserveStatus.NOT_FOUND:
+        return "❌ গিভঅ্যাওয়ে পাওয়া যায়নি।"
+    if result.status == ClaimReserveStatus.BANNED_FROM_GIVEAWAY:
+        return "🚫 মাল্টি-অ্যাকাউন্টে একই ওয়ালেট ব্যবহারের কারণে আপনি এই গিভঅ্যাওয়ে থেকে ব্যান হয়েছেন।"
+    if result.status == ClaimReserveStatus.WALLET_REUSE_BANNED:
+        return "🚫 এই ওয়ালেট অ্যাড্রেসটি আগেই এই গিভঅ্যাওয়েতে ব্যবহৃত হয়েছে।"
+    if result.status == ClaimReserveStatus.ALREADY_CLAIMED:
+        return "✅ আপনি ইতিমধ্যেই এই গিভঅ্যাওয়ে ক্লেইম করেছেন।"
+    if result.status == ClaimReserveStatus.NOT_IN_PRIORITY_LIST:
+        return "⭐ এটি একটি Priority গিভঅ্যাওয়ে — আপনার @username অনুমোদিত তালিকায় নেই।"
+    if result.status == ClaimReserveStatus.SLOTS_FULL:
+        return "🏁 এই গিভঅ্যাওয়ের সব স্লট ইতিমধ্যেই ক্লেইম হয়ে গেছে!"
+    if result.status == ClaimReserveStatus.NOT_ACTIVE:
+        status_map = {
+            "PAUSED": "⏸ এই গিভঅ্যাওয়ে বর্তমানে বিরতিতে রয়েছে।",
+            "COMPLETED": "🏁 এই গিভঅ্যাওয়ে ১০০% সম্পন্ন হয়েছে!",
+            "DELETED": "🗑 এই গিভঅ্যাওয়ে বন্ধ করে দেওয়া হয়েছে।",
+        }
+        gw_status = result.giveaway.status if result.giveaway else ""
+        return status_map.get(gw_status, "⚠️ এই গিভঅ্যাওয়ে বর্তমানে চালু নেই।")
+    return "⚠️ এই মুহূর্তে ক্লেইম করা যাচ্ছে না।"
 
 
 async def check_user_joined_all_channels(
@@ -72,14 +97,14 @@ async def check_user_joined_all_channels(
 
 def _format_reward_claim_page(gw: Giveaway) -> str:
     amount_str = format_usd(gw.reward_amount_usd)
-    mode_tag = "⚡ FCFS" if gw.mode == "FCFS" else "⭐ Priority Exclusive"
+    mode_tag = "⚡ FCFS" if gw.mode == "FCFS" else "⭐ Priority এক্সক্লুসিভ"
     return (
-        f"🎉 <b>Verification Successful!</b>\n\n"
-        f"🏷 <b>Giveaway:</b> {escape(gw.title)}\n"
-        f"⚙️ <b>Mode:</b> {mode_tag}\n"
-        f"💵 <b>Your Reward:</b> <b>{amount_str}</b> (BEP20 USDT)\n"
-        f"📊 <b>Remaining Slots:</b> {gw.remaining_slots} / {gw.total_slots}\n\n"
-        f"Tap the button below to claim your <b>{amount_str}</b> instantly to your BSC wallet!"
+        f"🎉 <b>ভেরিফিকেশন সফল হয়েছে!</b>\n\n"
+        f"🏷 <b>গিভঅ্যাওয়ে:</b> {escape(gw.title)}\n"
+        f"⚙️ <b>মোড:</b> {mode_tag}\n"
+        f"💵 <b>আপনার রিওয়ার্ড:</b> <b>{amount_str}</b> (BEP20 USDT)\n"
+        f"📊 <b>বাকি স্লট:</b> {gw.remaining_slots} / {gw.total_slots}\n\n"
+        f"আপনার BSC ওয়ালেটে সাথে সাথে <b>{amount_str}</b> পেতে নিচের বাটনে ট্যাপ করুন!"
     )
 
 
@@ -97,40 +122,40 @@ async def open_giveaway_for_user(
 
     gw = await repo.get_giveaway_by_code(public_code)
     if not gw:
-        await message.answer("❌ Giveaway not found or link is invalid.")
+        await message.answer("❌ গিভঅ্যাওয়ে পাওয়া যায়নি অথবা লিংকটি সঠিক নয়।")
         return
 
     # Pre-check eligibility (status, per-giveaway ban, already claimed, priority allowlist, slots)
     elig = await repo.check_user_eligibility(gw.id, user.id, user.username)
     if elig.status == ClaimReserveStatus.BANNED_FROM_GIVEAWAY:
         await message.answer(
-            "🚫 <b>Access Denied</b>\n\n"
-            "You are banned from <b>this giveaway</b> due to multi-account wallet reuse.",
+            "🚫 <b>অ্যাক্সেস বাতিল</b>\n\n"
+            "মাল্টি-অ্যাকাউন্টে একই ওয়ালেট ব্যবহারের কারণে আপনি <b>এই গিভঅ্যাওয়ে</b> থেকে ব্যান হয়েছেন।",
             parse_mode="HTML",
         )
         return
     if elig.status == ClaimReserveStatus.ALREADY_CLAIMED:
         tx_note = f"\n🔗 TxHash: <code>{escape(elig.existing_tx_hash)}</code>" if elig.existing_tx_hash else ""
         await message.answer(
-            f"✅ <b>You have already claimed this giveaway!</b>{tx_note}",
+            f"✅ <b>আপনি ইতিমধ্যেই এই গিভঅ্যাওয়ে ক্লেইম করেছেন!</b>{tx_note}",
             parse_mode="HTML",
         )
         return
     if elig.status == ClaimReserveStatus.NOT_ACTIVE:
         status_label = {
-            "PAUSED": "⏸ This giveaway is currently <b>paused</b> by the organizer.",
-            "COMPLETED": "🏁 This giveaway has <b>100% completed</b>! All slots were claimed.",
-            "DELETED": "🗑 This giveaway has ended and is no longer available.",
-        }.get(gw.status, "This giveaway is not active.")
+            "PAUSED": "⏸ এই গিভঅ্যাওয়ে বর্তমানে আয়োজক কর্তৃক <b>বিরতিতে</b> রাখা হয়েছে।",
+            "COMPLETED": "🏁 এই গিভঅ্যাওয়ে <b>১০০% সম্পন্ন</b> হয়েছে! সব স্লট ক্লেইম হয়ে গেছে।",
+            "DELETED": "🗑 এই গিভঅ্যাওয়ে শেষ হয়ে গেছে এবং আর চালু নেই।",
+        }.get(gw.status, "⚠️ এই গিভঅ্যাওয়ে বর্তমানে চালু নেই।")
         await message.answer(status_label, parse_mode="HTML")
         return
     if elig.status == ClaimReserveStatus.SLOTS_FULL:
-        await message.answer("🏁 <b>All slots for this giveaway have been claimed!</b>", parse_mode="HTML")
+        await message.answer("🏁 <b>এই গিভঅ্যাওয়ের সব স্লট ইতিমধ্যেই ক্লেইম হয়ে গেছে!</b>", parse_mode="HTML")
         return
     if elig.status == ClaimReserveStatus.NOT_IN_PRIORITY_LIST:
         await message.answer(
-            "⭐ <b>Priority Giveaway</b>\n\n"
-            "Sorry, your Telegram <code>@username</code> is not on the eligible list for this Priority Giveaway.",
+            "⭐ <b>Priority গিভঅ্যাওয়ে</b>\n\n"
+            "দুঃখিত, আপনার টেলিগ্রাম <code>@username</code> এই Priority গিভঅ্যাওয়ের অনুমোদিত তালিকায় নেই।",
             parse_mode="HTML",
         )
         return
@@ -140,7 +165,7 @@ async def open_giveaway_for_user(
     if not joined_all:
         await message.answer(
             f"{JOIN_CHANNELS_PROMPT_BN}\n\n"
-            f"🎁 <b>Reward:</b> {format_usd(gw.reward_amount_usd)} (BEP20 USDT)",
+            f"🎁 <b>রিওয়ার্ড:</b> {format_usd(gw.reward_amount_usd)} (BEP20 USDT)",
             parse_mode="HTML",
             reply_markup=user_join_channels_keyboard(gw),
         )
@@ -165,23 +190,23 @@ async def cb_verify_channels(
     elig = await repo.check_user_eligibility(gw_id, user.id, user.username)
     gw = elig.giveaway
     if not gw:
-        await callback.answer("❌ Giveaway not found.", show_alert=True)
+        await callback.answer("❌ গিভঅ্যাওয়ে পাওয়া যায়নি।", show_alert=True)
         return
 
     if elig.status != ClaimReserveStatus.RESERVED:
-        await callback.answer(elig.message, show_alert=True)
+        await callback.answer(_eligibility_alert_bn(elig), show_alert=True)
         return
 
-    # Always run live check when user explicitly taps [Check & Verify]
+    # Always run live check when user explicitly taps [চেক ও ভেরিফাই]
     joined_all, missing = await check_user_joined_all_channels(bot, gw, user.id, cache=repo.cache, use_cache=False)
     if not joined_all:
         await callback.answer(
-            f"⚠️ Please join all required channels first! Missing: {len(missing)}",
+            f"⚠️ আগে সবগুলো চ্যানেলে জয়েন করুন! বাকি আছে: {len(missing)}টি",
             show_alert=True,
         )
         return
 
-    await callback.answer("✅ Verified! You can claim now.")
+    await callback.answer("✅ ভেরিফাই হয়েছে! এখন ক্লেইম করতে পারবেন।")
     await callback.message.edit_text(  # type: ignore[union-attr]
         _format_reward_claim_page(gw),
         parse_mode="HTML",
@@ -202,16 +227,16 @@ async def cb_start_claim(
     elig = await repo.check_user_eligibility(gw_id, user.id, user.username)
     gw = elig.giveaway
     if not gw or elig.status != ClaimReserveStatus.RESERVED:
-        await callback.answer(elig.message or "Unable to claim.", show_alert=True)
+        await callback.answer(_eligibility_alert_bn(elig), show_alert=True)
         return
 
     # Re-confirm channel membership before accepting address (uses short 15s positive cache)
     joined_all, _ = await check_user_joined_all_channels(bot, gw, user.id, cache=repo.cache, use_cache=True)
     if not joined_all:
-        await callback.answer("⚠️ Please stay joined in all required channels!", show_alert=True)
+        await callback.answer("⚠️ সবগুলো আবশ্যক চ্যানেলে জয়েন থাকুন!", show_alert=True)
         await callback.message.edit_text(  # type: ignore[union-attr]
             f"{JOIN_CHANNELS_PROMPT_BN}\n\n"
-            f"🎁 <b>Reward:</b> {format_usd(gw.reward_amount_usd)} (BEP20 USDT)",
+            f"🎁 <b>রিওয়ার্ড:</b> {format_usd(gw.reward_amount_usd)} (BEP20 USDT)",
             parse_mode="HTML",
             reply_markup=user_join_channels_keyboard(gw),
         )
@@ -223,12 +248,12 @@ async def cb_start_claim(
 
     amount_str = format_usd(gw.reward_amount_usd)
     await callback.message.edit_text(  # type: ignore[union-attr]
-        f"💳 <b>Claim Your {amount_str} (BEP20 USDT)</b>\n\n"
-        f"Please send your <b>BEP20 (BNB Smart Chain) Wallet Address</b> now:\n"
-        f"<i>Example:</i> <code>0x71C7656EC7ab88b098defB751B7401B5f6d8976F</code>\n\n"
-        f"⚠️ <b>Strict Anti-Fraud Notice:</b>\n"
-        f"• Only <b>BEP20 (BSC)</b> addresses are supported.\n"
-        f"• Each wallet address can only be used <b>once</b> in this giveaway. Reusing a wallet across multiple accounts results in an immediate ban from this giveaway.",
+        f"💳 <b>আপনার {amount_str} (BEP20 USDT) ক্লেইম করুন</b>\n\n"
+        f"এখন আপনার <b>BEP20 (BNB Smart Chain) ওয়ালেট অ্যাড্রেস</b> পাঠান:\n"
+        f"<i>উদাহরণ:</i> <code>0x71C7656EC7ab88b098defB751B7401B5f6d8976F</code>\n\n"
+        f"⚠️ <b>সতর্কতা:</b>\n"
+        f"• শুধুমাত্র <b>BEP20 (BSC)</b> অ্যাড্রেস সাপোর্টেড।\n"
+        f"• এই গিভঅ্যাওয়েতে প্রতিটি ওয়ালেট অ্যাড্রেস মাত্র <b>একবার</b> ব্যবহার করা যাবে। একাধিক অ্যাকাউন্টে একই ওয়ালেট দিলে সাথে সাথে এই গিভঅ্যাওয়ে থেকে ব্যান করা হবে।",
         parse_mode="HTML",
         reply_markup=user_cancel_claim_keyboard(gw.id),
     )
@@ -237,8 +262,8 @@ async def cb_start_claim(
 @router.callback_query(F.data.startswith("claim:cancel:"))
 async def cb_cancel_claim(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
-    await callback.answer("Claim cancelled.")
-    await callback.message.edit_text("❌ Claim cancelled. You can reopen the giveaway link anytime while slots remain.")  # type: ignore[union-attr]
+    await callback.answer("ক্লেইম বাতিল করা হয়েছে।")
+    await callback.message.edit_text("❌ ক্লেইম বাতিল করা হয়েছে। স্লট থাকা অবস্থায় যেকোনো সময় গিভঅ্যাওয়ে লিংক খুলে আবার চেষ্টা করতে পারবেন।")  # type: ignore[union-attr]
 
 
 @router.message(UserClaimStates.waiting_wallet_address)
@@ -264,9 +289,9 @@ async def msg_receive_bep20_wallet(
     raw_addr = (message.text or "").strip()
     if not is_valid_bsc_address(raw_addr):
         await message.answer(
-            "❌ <b>Invalid BEP20 (BSC) Wallet Address!</b>\n\n"
-            "A valid BSC address starts with <code>0x</code> followed by 40 hexadecimal characters.\n"
-            "Please send a valid BEP20 wallet address:",
+            "❌ <b>অবৈধ BEP20 (BSC) ওয়ালেট অ্যাড্রেস!</b>\n\n"
+            "সঠিক BSC অ্যাড্রেস <code>0x</code> দিয়ে শুরু হয় এবং এর পর ৪০টি হেক্সাডেসিমাল অক্ষর থাকে।\n"
+            "অনুগ্রহ করে সঠিক BEP20 ওয়ালেট অ্যাড্রেস পাঠান:",
             parse_mode="HTML",
             reply_markup=user_cancel_claim_keyboard(int(gw_id)),
         )
@@ -278,7 +303,7 @@ async def msg_receive_bep20_wallet(
     gw_check = await repo.get_giveaway_by_id(int(gw_id), use_cache=False)
     if not gw_check:
         await state.clear()
-        await message.answer("❌ Giveaway not found.")
+        await message.answer("❌ গিভঅ্যাওয়ে পাওয়া যায়নি।")
         return
 
     joined_all, _ = await check_user_joined_all_channels(bot, gw_check, user.id, cache=repo.cache, use_cache=False)
@@ -286,7 +311,7 @@ async def msg_receive_bep20_wallet(
         await state.clear()
         await message.answer(
             f"{JOIN_CHANNELS_PROMPT_BN}\n\n"
-            f"🎁 <b>Reward:</b> {format_usd(gw_check.reward_amount_usd)} (BEP20 USDT)",
+            f"🎁 <b>রিওয়ার্ড:</b> {format_usd(gw_check.reward_amount_usd)} (BEP20 USDT)",
             parse_mode="HTML",
             reply_markup=user_join_channels_keyboard(gw_check),
         )
@@ -304,28 +329,28 @@ async def msg_receive_bep20_wallet(
 
     if reserve.status == ClaimReserveStatus.WALLET_REUSE_BANNED:
         await message.answer(
-            "🚫 <b>Payout Rejected — Banned From This Giveaway</b>\n\n"
-            "This BEP20 wallet address has <b>already been used</b> in this giveaway.\n"
-            "Your Telegram account has been banned from <b>this specific giveaway</b> due to multi-account wallet reuse.\n\n"
-            "<i>Note: This ban applies only to this giveaway. You remain eligible for future giveaways using your own unique wallet.</i>",
+            "🚫 <b>পে-আউট বাতিল — এই গিভঅ্যাওয়ে থেকে ব্যান</b>\n\n"
+            "এই BEP20 ওয়ালেট অ্যাড্রেসটি <b>আগেই এই গিভঅ্যাওয়েতে ব্যবহৃত হয়েছে</b>।\n"
+            "মাল্টি-অ্যাকাউন্টে একই ওয়ালেট ব্যবহারের কারণে আপনার অ্যাকাউন্টটি <b>শুধুমাত্র এই গিভঅ্যাওয়ে</b> থেকে ব্যান করা হয়েছে।\n\n"
+            "<i>নোট: এই ব্যান শুধু এই গিভঅ্যাওয়ের জন্য প্রযোজ্য। ভবিষ্যতের গিভঅ্যাওয়েতে নিজস্ব ইউনিক ওয়ালেট দিয়ে অংশ নিতে পারবেন।</i>",
             parse_mode="HTML",
         )
         return
 
     if reserve.status == ClaimReserveStatus.BANNED_FROM_GIVEAWAY:
         await message.answer(
-            "🚫 <b>You are banned from this giveaway</b> due to multi-account wallet reuse.",
+            "🚫 মাল্টি-অ্যাকাউন্টে একই ওয়ালেট ব্যবহারের কারণে আপনি <b>এই গিভঅ্যাওয়ে থেকে ব্যান</b> হয়েছেন।",
             parse_mode="HTML",
         )
         return
 
     if reserve.status == ClaimReserveStatus.ALREADY_CLAIMED:
         tx_note = f"\n🔗 TxHash: <code>{escape(reserve.existing_tx_hash)}</code>" if reserve.existing_tx_hash else ""
-        await message.answer(f"✅ You have already claimed this giveaway!{tx_note}", parse_mode="HTML")
+        await message.answer(f"✅ আপনি ইতিমধ্যেই এই গিভঅ্যাওয়ে ক্লেইম করেছেন!{tx_note}", parse_mode="HTML")
         return
 
     if reserve.status != ClaimReserveStatus.RESERVED or not reserve.claim or not reserve.creator_admin or not reserve.giveaway:
-        await message.answer(f"⚠️ {escape(reserve.message or 'Unable to process claim right now.')}", parse_mode="HTML")
+        await message.answer(f"{escape(_eligibility_alert_bn(reserve))}", parse_mode="HTML")
         return
 
     gw = reserve.giveaway
@@ -334,10 +359,10 @@ async def msg_receive_bep20_wallet(
     amount_str = format_usd(claim.amount_usd)
 
     status_msg = await message.answer(
-        f"⏳ <b>Processing Instant Auto-Payout...</b>\n\n"
-        f"💵 Amount: <b>{amount_str}</b> (BEP20 USDT)\n"
-        f"🏦 To: <code>{escape(short_address(checksum_addr))}</code>\n"
-        f"🌐 Network: BNB Smart Chain (BSC)",
+        f"⏳ <b>তাৎক্ষণিক অটো-পেআউট পাঠানো হচ্ছে...</b>\n\n"
+        f"💵 পরিমাণ: <b>{amount_str}</b> (BEP20 USDT)\n"
+        f"🏦 ওয়ালেট: <code>{escape(short_address(checksum_addr))}</code>\n"
+        f"🌐 নেটওয়ার্ক: BNB Smart Chain (BSC)",
         parse_mode="HTML",
     )
 
@@ -360,21 +385,21 @@ async def msg_receive_bep20_wallet(
         reverted_url = f"{settings.bscscan_base_url}/tx/{exc.tx_hash}"
         await safe_edit_or_send(
             status_msg,
-            "⚠️ <b>On-Chain Payout Reverted</b>\n\n"
-            "The BSC transfer reverted on-chain (your slot was automatically released and not consumed). "
-            "Please notify the giveaway admin or try again once funds are topped up.\n"
-            f'🔍 <a href="{escape(reverted_url)}">View Reverted Tx on BscScan</a>',
+            "⚠️ <b>অন-চেইন পে-আউট রিভার্ট হয়েছে</b>\n\n"
+            "BSC ট্রান্সফারটি অন-চেইনে সম্পন্ন হয়নি (আপনার স্লট স্বয়ংক্রিয়ভাবে ফেরত দেওয়া হয়েছে)। "
+            "অনুগ্রহ করে গিভঅ্যাওয়ে অ্যাডমিনকে জানান অথবা ফান্ড টপ-আপ হলে আবার চেষ্টা করুন।\n"
+            f'🔍 <a href="{escape(reverted_url)}">BscScan-এ লেনদেন দেখুন</a>',
             disable_web_page_preview=True,
         )
         try:
             await bot.send_message(
                 chat_id=gw.creator_telegram_id,
                 text=(
-                    f"⚠️ <b>On-Chain Payout REVERTED on Giveaway #{gw.id}</b>\n"
-                    f"User: @{escape(user.username or str(user.id))}\n"
-                    f"Amount: {amount_str}\n"
+                    f"⚠️ <b>গিভঅ্যাওয়ে #{gw.id}-এ অন-চেইন পে-আউট রিভার্ট হয়েছে</b>\n"
+                    f"ইউজার: @{escape(user.username or str(user.id))}\n"
+                    f"পরিমাণ: {amount_str}\n"
                     f"TxHash: <code>{escape(exc.tx_hash)}</code>\n\n"
-                    f"Slot was released cleanly. Please verify your Agent Wallet BEP20 USDT &amp; BNB balances."
+                    f"স্লটটি স্বয়ংক্রিয়ভাবে মুক্ত হয়েছে। অনুগ্রহ করে আপনার ওয়ালেটের BEP20 USDT ও BNB ব্যালেন্স চেক করুন।"
                 ),
                 parse_mode="HTML",
             )
@@ -386,20 +411,20 @@ async def msg_receive_bep20_wallet(
         await repo.rollback_failed_claim(claim.id, str(exc))
         await safe_edit_or_send(
             status_msg,
-            "⚠️ <b>Payout Temporarily Failed</b>\n\n"
-            "The blockchain transaction could not be sent right now (your slot was not consumed). "
-            "Please try again shortly or contact the giveaway admin.",
+            "⚠️ <b>পে-আউট সাময়িকভাবে ব্যর্থ হয়েছে</b>\n\n"
+            "এই মুহূর্তে ব্লকচেইন লেনদেন পাঠানো যায়নি (আপনার স্লট খরচ হয়নি)। "
+            "কিছুক্ষণ পর আবার চেষ্টা করুন অথবা গিভঅ্যাওয়ে অ্যাডমিনের সাথে যোগাযোগ করুন।",
         )
         # Notify creator admin silently so they can top up USDT/BNB if needed
         try:
             await bot.send_message(
                 chat_id=gw.creator_telegram_id,
                 text=(
-                    f"⚠️ <b>Payout Failed on Giveaway #{gw.id}</b>\n"
-                    f"User: @{escape(user.username or str(user.id))}\n"
-                    f"Amount: {amount_str}\n"
-                    f"Reason: <code>{escape(str(exc)[:300])}</code>\n\n"
-                    f"Please check your Agent Wallet USDT &amp; BNB gas balance."
+                    f"⚠️ <b>গিভঅ্যাওয়ে #{gw.id}-এ পে-আউট ব্যর্থ হয়েছে</b>\n"
+                    f"ইউজার: @{escape(user.username or str(user.id))}\n"
+                    f"পরিমাণ: {amount_str}\n"
+                    f"কারণ: <code>{escape(str(exc)[:300])}</code>\n\n"
+                    f"অনুগ্রহ করে আপনার ওয়ালেটের USDT ও BNB গ্যাস ব্যালেন্স এবং Developer Mode চেক করুন।"
                 ),
                 parse_mode="HTML",
             )
@@ -418,19 +443,19 @@ async def msg_receive_bep20_wallet(
     finalized = await repo.finalize_claim_paid(claim.id, payout.tx_hash)
 
     confirm_line = (
-        f"⛓ <b>On-Chain Status:</b> Confirmed (Block #{payout.block_number})"
+        f"⛓ <b>অন-চেইন স্ট্যাটাস:</b> কনফার্মড (Block #{payout.block_number})"
         if payout.confirmed_on_chain and payout.block_number is not None
-        else "⛓ <b>On-Chain Status:</b> Broadcasted to BSC (confirming)"
+        else "⛓ <b>অন-চেইন স্ট্যাটাস:</b> BSC-তে পাঠানো হয়েছে (কনফার্ম হচ্ছে)"
     )
     await safe_edit_or_send(
         status_msg,
-        f"✅ <b>Payout Sent Successfully!</b>\n\n"
-        f"💵 <b>Amount:</b> <b>{amount_str}</b> (BEP20 USDT)\n"
-        f"🏦 <b>Wallet:</b> <code>{escape(checksum_addr)}</code>\n"
-        f"🌐 <b>Network:</b> BNB Smart Chain (BSC)\n"
+        f"✅ <b>পে-আউট সফলভাবে পাঠানো হয়েছে!</b>\n\n"
+        f"💵 <b>পরিমাণ:</b> <b>{amount_str}</b> (BEP20 USDT)\n"
+        f"🏦 <b>ওয়ালেট:</b> <code>{escape(checksum_addr)}</code>\n"
+        f"🌐 <b>নেটওয়ার্ক:</b> BNB Smart Chain (BSC)\n"
         f"{confirm_line}\n"
         f"🧾 <b>TxHash:</b> <code>{escape(payout.tx_hash)}</code>\n\n"
-        f'🔍 <a href="{escape(payout.bscscan_url)}">View Transaction on BscScan</a>',
+        f'🔍 <a href="{escape(payout.bscscan_url)}">BscScan-এ লেনদেন দেখুন</a>',
         disable_web_page_preview=True,
     )
 
@@ -440,8 +465,8 @@ async def msg_receive_bep20_wallet(
             await bot.send_message(
                 chat_id=finalized.giveaway.creator_telegram_id,
                 text=(
-                    f"🏁 <b>Giveaway #{finalized.giveaway.id} 100% Completed!</b>\n"
-                    f"👇 Ready-to-forward <b>Verified Winners &amp; Payout Proof Post</b> below:"
+                    f"🏁 <b>গিভঅ্যাওয়ে #{finalized.giveaway.id} ১০০% সম্পন্ন হয়েছে!</b>\n"
+                    f"👇 চ্যানেলে ফরওয়ার্ড করার জন্য রেডি <b>বিজয়ী ও পে-আউট প্রমাণ পোস্ট</b> নিচে দেওয়া হলো:"
                 ),
                 parse_mode="HTML",
             )

@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 
 import uvicorn
 from aiogram import Bot, Dispatcher
-from aiogram.types import BotCommand
+from aiogram.types import MenuButtonDefault
 from fastapi import FastAPI
 
 from blockchain.baw_service import BawWalletService
@@ -123,7 +123,7 @@ def build_application(settings: Settings | None = None) -> FastAPI:
     health_state = RuntimeHealthState(
         bot_running=False,
         baw_ready=baw_service.is_available(),
-        run_mode=cfg.run_mode,
+        mode=cfg.run_mode,
     )
 
     polling_task: asyncio.Task | None = None
@@ -149,6 +149,7 @@ def build_application(settings: Settings | None = None) -> FastAPI:
             attempts=3,
             base_delay=1.5,
         )
+        health_state.record_db_check(connected=True, latency_ms=0.0, error=None)
 
         # 1b. Restore all connected admins' encrypted @binance/agentic-wallet sessions onto disk
         if baw_service.is_available():
@@ -169,25 +170,28 @@ def build_application(settings: Settings | None = None) -> FastAPI:
             except Exception as exc:
                 logger.warning("Startup baw session restoration warning: %s", exc)
 
-        # 2. Register clean Telegram command menu
-        try:
-            await bot.set_my_commands(
-                [
-                    BotCommand(command="start", description="Start / Open Giveaway or Admin Panel"),
-                    BotCommand(command="admin", description="Open Admin Control Panel"),
-                    BotCommand(command="add_admin", description="Owner: Add Admin (@username)"),
-                    BotCommand(command="remove_admin", description="Owner: Remove Admin (@username)"),
-                ]
-            )
-        except Exception as exc:
-            logger.warning("Could not set bot commands: %s", exc)
+        # 2 & 3. Run non-blocking post-boot checks (remove ☰ menu button & warm up BSC USDT decimals)
+        # in the background so FastAPI binds $PORT & serves /health immediately on Render/Railway.
+        async def _post_startup_warmup() -> None:
+            try:
+                await asyncio.wait_for(bot.delete_my_commands(), timeout=5.0)
+                await asyncio.wait_for(
+                    bot.set_chat_menu_button(menu_button=MenuButtonDefault()),
+                    timeout=5.0,
+                )
+            except Exception as exc:
+                logger.warning("Could not reset Telegram chat menu button: %s", exc)
 
-        # 3. Pre-verify BSC BEP20 USDT decimals() dynamically on startup (non-fatal if RPC is slow)
-        try:
-            decimals = await asyncio.wait_for(bsc_service.get_usdt_decimals(), timeout=8.0)
-            logger.info("Confirmed BEP20 USDT decimals=%d on BSC Chain ID %d", decimals, cfg.bsc_chain_id)
-        except Exception as exc:
-            logger.warning("Startup BSC decimals check deferred (RPC temporarily unreachable): %s", exc)
+            try:
+                decimals = await asyncio.wait_for(bsc_service.get_usdt_decimals(), timeout=6.0)
+                logger.info("Confirmed BEP20 USDT decimals=%d on BSC Chain ID %d", decimals, cfg.bsc_chain_id)
+            except Exception as exc:
+                logger.warning("Startup BSC decimals check deferred (RPC temporarily unreachable): %s", exc)
+
+        warmup_task: asyncio.Task | None = asyncio.create_task(
+            _post_startup_warmup(),
+            name="post-startup-warmup",
+        )
 
         # 4. Configure Telegram transport mode concurrently with FastAPI
         webhook_retry_task: asyncio.Task | None = None
@@ -197,17 +201,21 @@ def build_application(settings: Settings | None = None) -> FastAPI:
             try:
                 await _retry_async(
                     "Telegram set_webhook",
-                    lambda: bot.set_webhook(
-                        url=webhook_url,
-                        secret_token=cfg.webhook_secret,
-                        allowed_updates=dp.resolve_used_update_types(),
-                        drop_pending_updates=False,
+                    lambda: asyncio.wait_for(
+                        bot.set_webhook(
+                            url=webhook_url,
+                            secret_token=cfg.webhook_secret,
+                            allowed_updates=dp.resolve_used_update_types(),
+                            drop_pending_updates=False,
+                        ),
+                        timeout=8.0,
                     ),
-                    attempts=3,
-                    base_delay=2.0,
+                    attempts=2,
+                    base_delay=1.5,
                 )
-                health_state.bot_running = True
+                health_state.record_webhook_check(ok=True, error=None)
             except Exception as wh_exc:
+                health_state.record_webhook_check(ok=False, error=type(wh_exc).__name__)
                 logger.error(
                     "Initial set_webhook failed (%s); starting background retry so /health binds cleanly...",
                     wh_exc,
@@ -217,21 +225,26 @@ def build_application(settings: Settings | None = None) -> FastAPI:
                     while True:
                         await asyncio.sleep(10.0)
                         try:
-                            await bot.set_webhook(
-                                url=webhook_url,
-                                secret_token=cfg.webhook_secret,
-                                allowed_updates=dp.resolve_used_update_types(),
-                                drop_pending_updates=False,
+                            await asyncio.wait_for(
+                                bot.set_webhook(
+                                    url=webhook_url,
+                                    secret_token=cfg.webhook_secret,
+                                    allowed_updates=dp.resolve_used_update_types(),
+                                    drop_pending_updates=False,
+                                ),
+                                timeout=8.0,
                             )
-                            health_state.bot_running = True
+                            health_state.record_webhook_check(ok=True, error=None)
                             logger.info("Telegram Webhook registered successfully on retry -> %s", webhook_url)
                             return
                         except asyncio.CancelledError:
                             raise
                         except Exception as retry_exc:
+                            health_state.record_webhook_check(ok=False, error=type(retry_exc).__name__)
                             logger.warning("Background set_webhook retry failed: %s", retry_exc)
 
                 webhook_retry_task = asyncio.create_task(_retry_webhook_loop(), name="telegram-webhook-retry")
+                health_state.webhook_retry_task = webhook_retry_task
         else:
             logger.info("Starting resilient Telegram Polling supervisor alongside FastAPI /health & Wallet Bridge...")
             health_state.bot_running = True
@@ -239,13 +252,18 @@ def build_application(settings: Settings | None = None) -> FastAPI:
                 _run_polling_supervisor(dp=dp, bot=bot, health_state=health_state),
                 name="aiogram-polling-supervisor",
             )
+            health_state.bot_task = polling_task
+
+        health_state.startup_complete = True
 
         try:
             yield
         finally:
             logger.info("Shutting down application...")
             health_state.bot_running = False
-            for bg_task in (polling_task, webhook_retry_task):
+            health_state.webhook_registered = False
+            health_state.startup_complete = False
+            for bg_task in (warmup_task, polling_task, webhook_retry_task):
                 if bg_task is not None and not bg_task.done():
                     bg_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):

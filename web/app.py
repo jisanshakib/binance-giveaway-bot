@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,8 +48,63 @@ class RuntimeHealthState:
 
     bot_running: bool = False
     baw_ready: bool = False
-    run_mode: str = "webhook"
+    mode: str = "webhook"
+    startup_complete: bool = False
+    webhook_registered: bool = False
     started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    started_monotonic: float = field(default_factory=time.monotonic)
+    bot_task: asyncio.Task[Any] | None = None
+    webhook_retry_task: asyncio.Task[Any] | None = None
+    last_db_connected: bool | None = None
+    last_db_latency_ms: float | None = None
+    last_db_check_at: datetime | None = None
+    last_db_check_monotonic: float = 0.0
+    last_db_error: str | None = None
+    last_webhook_check_at: datetime | None = None
+    last_webhook_error: str | None = None
+    last_update_received_at: datetime | None = None
+
+    @property
+    def run_mode(self) -> str:
+        """Backward-compatible alias for `mode`."""
+        return self.mode
+
+    @property
+    def is_bot_active(self) -> bool:
+        """Return live bot activity reflecting real task/webhook state without blocking."""
+        if self.mode == "polling":
+            if not self.bot_running:
+                return False
+            if self.bot_task is not None and self.bot_task.done():
+                return False
+            return True
+        return bool(self.bot_running and self.webhook_registered)
+
+    @property
+    def uptime_seconds(self) -> int:
+        return max(0, int(time.monotonic() - self.started_monotonic))
+
+    def record_db_check(
+        self,
+        *,
+        connected: bool,
+        latency_ms: float | None = None,
+        error: str | None = None,
+    ) -> None:
+        self.last_db_connected = connected
+        self.last_db_latency_ms = latency_ms
+        self.last_db_check_at = datetime.now(timezone.utc)
+        self.last_db_check_monotonic = time.monotonic()
+        self.last_db_error = error
+
+    def record_webhook_check(self, *, ok: bool, error: str | None = None) -> None:
+        self.webhook_registered = ok
+        self.bot_running = ok
+        self.last_webhook_check_at = datetime.now(timezone.utc)
+        self.last_webhook_error = error
+
+    def record_update_received(self) -> None:
+        self.last_update_received_at = datetime.now(timezone.utc)
 
 
 def create_fastapi_app(
@@ -63,7 +120,11 @@ def create_fastapi_app(
     lifespan=None,
 ) -> FastAPI:
     """Build and configure the FastAPI application."""
-    runtime_health = health_state or RuntimeHealthState(bot_running=True, run_mode=settings.run_mode)
+    runtime_health = health_state or RuntimeHealthState(
+        bot_running=True,
+        webhook_registered=(settings.run_mode == "webhook"),
+        mode=settings.run_mode,
+    )
     app = FastAPI(
         title="Binance Web3 Giveaway Bot & Wallet Bridge",
         version="2.0.0",
@@ -71,6 +132,8 @@ def create_fastapi_app(
         redoc_url=None,
         lifespan=lifespan,
     )
+    app.state.health = runtime_health
+    db_health_lock = asyncio.Lock()
 
     @app.middleware("http")
     async def security_headers_middleware(request: Request, call_next):
@@ -128,42 +191,115 @@ def create_fastapi_app(
     # ------------------------------------------------------------------
     # Health Checks (UptimeRobot, Railway & Render — GET & HEAD, Fast & Non-Blocking)
     # ------------------------------------------------------------------
+    async def _probe_db_bounded() -> tuple[bool, float | None]:
+        """Coalesced, strictly timeout-bounded DB ping so burst health probes never pile up."""
+        cache_ttl = max(0.5, float(settings.health_cache_ttl_seconds))
+        now_mono = time.monotonic()
+        if (
+            runtime_health.last_db_connected is not None
+            and (now_mono - runtime_health.last_db_check_monotonic) < cache_ttl
+        ):
+            return runtime_health.last_db_connected, runtime_health.last_db_latency_ms
+
+        async with db_health_lock:
+            now_mono = time.monotonic()
+            if (
+                runtime_health.last_db_connected is not None
+                and (now_mono - runtime_health.last_db_check_monotonic) < cache_ttl
+            ):
+                return runtime_health.last_db_connected, runtime_health.last_db_latency_ms
+
+            db_timeout = max(0.5, min(2.0, float(settings.health_db_timeout_seconds)))
+            connected, latency_ms, err = await db_manager.ping_status(timeout=db_timeout)
+            runtime_health.record_db_check(connected=connected, latency_ms=latency_ms, error=err)
+            return connected, latency_ms
+
     @app.api_route("/health", methods=["GET", "HEAD"])
     @app.api_route("/healthz", methods=["GET", "HEAD"])
     async def health_check(request: Request) -> Response:
-        # Lightweight DB ping only (2.5s timeout); never blocks on slow external BSC RPC calls
-        db_connected = await db_manager.health_check(timeout=2.5)
-        bot_running = bool(runtime_health.bot_running)
-        is_healthy = db_connected and bot_running
-        http_code = status.HTTP_200_OK if is_healthy else status.HTTP_503_SERVICE_UNAVAILABLE
+        strict_mode = request.query_params.get("strict", "").lower() in {"1", "true", "yes"}
+        try:
+            db_connected, db_latency_ms = await _probe_db_bounded()
+            bot_running = runtime_health.is_bot_active
+            baw_ready = bool(runtime_health.baw_ready)
+            is_fully_ok = bool(db_connected and bot_running)
+            health_status = "ok" if is_fully_ok else "degraded"
+            # Return 200 OK while the web server is alive so Render liveness & UptimeRobot
+            # don't restart-loop on transient DB/PgBouncer hiccups; honor ?strict=1 -> 503.
+            http_code = (
+                status.HTTP_503_SERVICE_UNAVAILABLE
+                if (strict_mode and not is_fully_ok)
+                else status.HTTP_200_OK
+            )
 
-        if request.method == "HEAD":
-            return Response(status_code=http_code, headers={"Cache-Control": "no-store"})
+            if request.method == "HEAD":
+                return Response(
+                    status_code=http_code,
+                    headers={"Cache-Control": "no-store", "X-Health-Status": health_status},
+                )
 
-        return JSONResponse(
-            status_code=http_code,
-            headers={"Cache-Control": "no-store"},
-            content={
-                "status": "ok" if is_healthy else "degraded",
-                "service": "binance-giveaway-bot",
-                "bot_running": bot_running,
-                "db_connected": db_connected,
-                "baw_ready": bool(runtime_health.baw_ready),
-                "run_mode": runtime_health.run_mode,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            },
-        )
+            return JSONResponse(
+                status_code=http_code,
+                headers={"Cache-Control": "no-store", "X-Health-Status": health_status},
+                content={
+                    "status": health_status,
+                    "service": "binance-giveaway-bot",
+                    "bot_running": bot_running,
+                    "db_connected": db_connected,
+                    "baw_ready": baw_ready,
+                    "mode": runtime_health.mode,
+                    "startup_complete": bool(runtime_health.startup_complete),
+                    "uptime_seconds": runtime_health.uptime_seconds,
+                    "db_latency_ms": db_latency_ms,
+                    "last_db_check_at": (
+                        runtime_health.last_db_check_at.isoformat()
+                        if runtime_health.last_db_check_at
+                        else None
+                    ),
+                    "last_webhook_check_at": (
+                        runtime_health.last_webhook_check_at.isoformat()
+                        if runtime_health.last_webhook_check_at
+                        else None
+                    ),
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                },
+            )
+        except Exception as exc:
+            logger.exception("Unexpected error inside health_check handler: %s", exc)
+            fallback_code = status.HTTP_503_SERVICE_UNAVAILABLE if strict_mode else status.HTTP_200_OK
+            if request.method == "HEAD":
+                return Response(
+                    status_code=fallback_code,
+                    headers={"Cache-Control": "no-store", "X-Health-Status": "degraded"},
+                )
+            return JSONResponse(
+                status_code=fallback_code,
+                headers={"Cache-Control": "no-store", "X-Health-Status": "degraded"},
+                content={
+                    "status": "degraded",
+                    "service": "binance-giveaway-bot",
+                    "bot_running": bool(runtime_health.is_bot_active),
+                    "db_connected": False,
+                    "baw_ready": bool(runtime_health.baw_ready),
+                    "mode": runtime_health.mode,
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                },
+            )
 
     @app.api_route("/", methods=["GET", "HEAD"])
     async def root(request: Request) -> Response:
+        # Instant non-blocking root liveness response (never waits on DB or RPC)
         if request.method == "HEAD":
-            return Response(status_code=status.HTTP_200_OK)
+            return Response(status_code=status.HTTP_200_OK, headers={"Cache-Control": "no-store"})
         return JSONResponse(
             status_code=status.HTTP_200_OK,
+            headers={"Cache-Control": "no-store"},
             content={
                 "status": "ok",
                 "service": "binance-giveaway-bot",
-                "bot_running": bool(runtime_health.bot_running),
+                "bot_running": bool(runtime_health.is_bot_active),
+                "baw_ready": bool(runtime_health.baw_ready),
+                "mode": runtime_health.mode,
                 "health": "/health",
             },
         )
@@ -183,6 +319,7 @@ def create_fastapi_app(
                 logger.warning("Rejected Telegram webhook with invalid secret header.")
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid webhook secret.")
 
+        runtime_health.record_update_received()
         update_payload: dict[str, Any] = await request.json()
         try:
             await dp.feed_raw_update(bot=bot, update=update_payload)
@@ -316,18 +453,13 @@ def create_fastapi_app(
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
-        # 7. Send instant verified confirmation message to the Admin in Telegram
+        # 7. Send concise Bangla confirmation message to the Admin in Telegram
         short_agent = short_address(agent_checksum)
-        short_owner = short_address(owner_checksum)
         tg_msg = (
-            f"✅ <b>Binance Agent Wallet Connected:</b> <code>{short_agent}</code>\n\n"
-            f"🏦 <b>Payout Wallet (BEP20):</b>\n<code>{agent_checksum}</code>\n"
-            f"🔐 <b>Authorized By:</b> <code>{short_owner}</code>\n"
-            f"🌐 <b>Network:</b> BNB Smart Chain (Chain ID: {bsc_check.chain_id})\n"
-            f"💵 <b>Verified BEP20 USDT:</b> <b>{format_usd(bsc_check.usdt_balance)}</b> ({bsc_check.usdt_decimals} decimals)\n"
-            f"⛽ <b>Verified BNB (Gas):</b> <b>{bsc_check.bnb_balance:.6f} BNB</b>\n\n"
-            f"Fund your Payout Wallet with <b>BEP20 USDT</b> + <b>BNB</b> for gas, "
-            f"then tap <b>➕ Create Giveaway</b> below."
+            f"✅ <b>ওয়ালেট কানেক্টেড হয়েছে:</b> <code>{short_agent}</code>\n\n"
+            f"🏦 <b>অ্যাড্রেস (BEP20):</b>\n<code>{agent_checksum}</code>\n"
+            f"💵 <b>USDT:</b> {format_usd(bsc_check.usdt_balance)} | ⛽ <b>BNB:</b> {bsc_check.bnb_balance:.6f}\n\n"
+            f"এখন নিচের মেনু থেকে <b>➕ গিভঅ্যাওয়ে তৈরি করুন</b> ট্যাপ করতে পারেন।"
         )
         try:
             await bot.send_message(

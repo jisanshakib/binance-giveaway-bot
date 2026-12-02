@@ -1,4 +1,4 @@
-"""Start, deep-link routing (?start=gw_<code>), Admin Home, and Persistent Bottom Reply Keyboard Handlers."""
+"""Start, deep-link routing (?start=gw_<code>), Admin Home, and Persistent Bottom Reply Keyboard Handlers (Bangla UI)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from aiogram.filters import Command, CommandObject, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
-from blockchain.baw_service import BawWalletService, is_baw_bundle
+from blockchain.baw_service import BawWalletService
 from blockchain.bsc_service import BSCService
 from bot.formatters import format_usd, safe_edit_or_send, short_address
 from bot.handlers.giveaway_create import _format_channels_step_text
@@ -44,7 +44,7 @@ from database.repository import GiveawayRepository
 
 router = Router(name="start")
 
-# Normalized button lookup tables (handles exact labels, emoji variants, and English/Bangla aliases)
+# Normalized button lookup tables (Bangla primary + English backward-compatible aliases)
 _MAIN_MENU_LABELS = {
     normalize_menu_text(BTN_MAIN_MENU),
     "মূল মেনু",
@@ -54,67 +54,75 @@ _MAIN_MENU_LABELS = {
 }
 _CREATE_GW_LABELS = {
     normalize_menu_text(BTN_CREATE_GIVEAWAY),
+    "➕ create giveaway",
     "create giveaway",
 }
 _CONTROL_GW_LABELS = {
     normalize_menu_text(BTN_GIVEAWAY_CONTROL),
+    "📊 giveaway control",
     "giveaway control",
 }
 _WALLET_LABELS = {
     normalize_menu_text(BTN_CONNECT_WALLET),
     normalize_menu_text(BTN_AGENT_WALLET),
+    "🔗 connect agent wallet",
+    "💼 agent wallet",
     "connect agent wallet",
     "agent wallet",
-    "💼 agent wallet (connected ✅)",
+    "💼 ওয়ালেট",
 }
 _MANAGE_ADMINS_LABELS = {
     normalize_menu_text(BTN_MANAGE_ADMINS),
+    "👥 manage admins",
     "manage admins",
 }
 _ACTIVE_GW_LABELS = {
     normalize_menu_text(BTN_ACTIVE_GIVEAWAYS),
+    "🎁 active giveaways",
     "active giveaways",
 }
 _MY_CLAIMS_LABELS = {
     normalize_menu_text(BTN_MY_CLAIMS),
+    "📊 my claims & status",
     "my claims & status",
     "my status",
     "status",
 }
 _HOW_TO_CLAIM_LABELS = {
     normalize_menu_text(BTN_HOW_TO_CLAIM),
+    "ℹ️ how to claim",
     "how to claim",
     "help",
 }
 
 
 def _format_admin_home_text(admin: Admin) -> str:
-    role_label = "👑 Owner" if admin.role == "OWNER" else "🛡 Admin"
+    role_label = "👑 ওনার" if admin.role == "OWNER" else "🛡 অ্যাডমিন"
     if admin.is_wallet_connected and admin.wallet_address:
-        wallet_line = f"🟢 Connected: <code>{escape(short_address(admin.wallet_address))}</code>"
+        wallet_line = f"🟢 কানেক্টেড: <code>{escape(short_address(admin.wallet_address))}</code>"
     else:
-        wallet_line = "🔴 Not Connected (Required before creating giveaways)"
+        wallet_line = "🔴 কানেক্টেড নয় (গিভঅ্যাওয়ে তৈরির আগে কানেক্ট করুন)"
 
     return (
-        f"⚡ <b>Binance Web3 Giveaway Control Panel</b>\n\n"
-        f"👤 <b>Role:</b> {role_label}\n"
-        f"💼 <b>Agent Wallet:</b> {wallet_line}\n"
-        f"🌐 <b>Network:</b> BNB Smart Chain (BEP20 USDT)\n\n"
-        f"Use the bottom menu below to create giveaways, control live campaigns, or connect your Binance Agentic Wallet:"
+        f"⚡ <b>গিভঅ্যাওয়ে অ্যাডমিন প্যানেল</b>\n\n"
+        f"👤 <b>রোল:</b> {role_label}\n"
+        f"💼 <b>ওয়ালেট:</b> {wallet_line}\n"
+        f"🌐 <b>নেটওয়ার্ক:</b> BSC (BEP20 USDT)\n\n"
+        f"নিচের মেনু থেকে আপনার পছন্দের অপশন বেছে নিন:"
     )
 
 
 def _format_user_home_text() -> str:
     return (
-        "🎁 <b>Welcome to the Binance Web3 Auto-Payout Giveaway Bot!</b>\n\n"
-        "💵 <b>Payout Token:</b> BEP20 USDT (BNB Smart Chain)\n"
-        "⚡ <b>Payout Speed:</b> Instant On-Chain Auto-Payout\n\n"
-        "Use the bottom menu below to browse active giveaways, check your claim status, or open an official giveaway link from your channel."
+        "🎁 <b>BEP20 USDT অটো-পেআউট গিভঅ্যাওয়ে বটে স্বাগতম!</b>\n\n"
+        "💵 <b>টোকেন:</b> BEP20 USDT (BNB Smart Chain)\n"
+        "⚡ <b>পেআউট:</b> ইনস্ট্যান্ট অটো-পেআউট\n\n"
+        "নিচের মেনু থেকে চলমান গিভঅ্যাওয়ে দেখুন অথবা আপনার চ্যানেলের গিভঅ্যাওয়ে লিংকে ক্লিক করে ক্লেইম করুন।"
     )
 
 
 async def _send_home_screen(message: Message, admin: Admin | None) -> None:
-    """Send Home screen and pin the persistent bottom ReplyKeyboardMarkup."""
+    """Send Bangla Home screen and pin the persistent bottom ReplyKeyboardMarkup."""
     if admin is not None:
         await message.answer(
             _format_admin_home_text(admin),
@@ -152,7 +160,6 @@ async def cmd_start(
     if payload.startswith("gw_"):
         public_code = payload[3:].strip()
         if public_code:
-            # Ensure persistent bottom keyboard is pinned for the user before showing giveaway card
             bottom_kb = (
                 admin_bottom_menu_keyboard(
                     is_owner=(admin.role == "OWNER"),
@@ -161,7 +168,7 @@ async def cmd_start(
                 if admin is not None
                 else user_bottom_menu_keyboard()
             )
-            await message.answer("🎁 Opening giveaway...", reply_markup=bottom_kb)
+            await message.answer("🎁 গিভঅ্যাওয়ে লোড হচ্ছে...", reply_markup=bottom_kb)
             await open_giveaway_for_user(
                 message=message,
                 bot=bot,
@@ -182,7 +189,7 @@ async def cmd_admin(
     await state.clear()
     if not admin:
         await message.answer(
-            "⛔ You do not have Admin permissions.",
+            "⛔ আপনার অ্যাডমিন পারমিশন নেই।",
             reply_markup=user_bottom_menu_keyboard(),
         )
         return
@@ -217,7 +224,7 @@ async def msg_btn_create_giveaway(
     await state.clear()
     if not admin:
         await message.answer(
-            "⛔ Only authorized Admins can create giveaways.",
+            "⛔ শুধুমাত্র অনুমোদিত অ্যাডমিনরা গিভঅ্যাওয়ে তৈরি করতে পারবেন।",
             reply_markup=user_bottom_menu_keyboard(),
         )
         return
@@ -231,10 +238,7 @@ async def msg_btn_create_giveaway(
             repo=repo,
             bsc_service=bsc_service,
             baw_service=baw_service,
-            header_note=(
-                "⛔ <b>Step 1 — Agent Wallet Required!</b>\n"
-                "You must connect your Binance Agentic Wallet before creating a giveaway."
-            ),
+            header_note="⚠️ <b>গিভঅ্যাওয়ে তৈরির আগে আপনার ওয়ালেট কানেক্ট করুন।</b>",
         )
         return
 
@@ -257,17 +261,17 @@ async def msg_btn_giveaway_control(
     await state.clear()
     if not admin:
         await message.answer(
-            "⛔ Only authorized Admins can access Giveaway Control.",
+            "⛔ শুধুমাত্র অ্যাডমিনরা গিভঅ্যাওয়ে কন্ট্রোল ব্যবহার করতে পারবেন।",
             reply_markup=user_bottom_menu_keyboard(),
         )
         return
 
     giveaways = await repo.list_admin_giveaways(admin.id, include_finished=False)
-    heading = "📊 <b>Giveaway Control — Active &amp; Paused</b>"
+    heading = "📊 <b>গিভঅ্যাওয়ে কন্ট্রোল — চলমান ও পজড</b>"
     if not giveaways:
-        text = f"{heading}\n\n<i>No active or paused giveaways found. Tap ➕ Create Giveaway below to launch one.</i>"
+        text = f"{heading}\n\n<i>বর্তমানে কোনো চলমান বা পজড গিভঅ্যাওয়ে নেই। নতুন গিভঅ্যাওয়ে তৈরি করতে নিচের ➕ বাটনে ট্যাপ করুন।</i>"
     else:
-        text = f"{heading}\n\nSelect a giveaway below to view live analytics, add slots/usernames, pause/resume, or delete:"
+        text = f"{heading}\n\nলাইভ স্ট্যাটাস, স্লট/ইউজারনেম যোগ, পজ/রিজিউম বা ডিলিট করতে নিচের যেকোনো গিভঅ্যাওয়ে নির্বাচন করুন:"
 
     await message.answer(
         text,
@@ -290,8 +294,8 @@ async def msg_btn_wallet(
     await state.clear()
     if not admin:
         await message.answer(
-            "ℹ️ Only Giveaway Admins connect a Binance Agentic Payout Wallet.\n"
-            "Regular users just submit their BEP20 (BSC) address when claiming a giveaway!",
+            "ℹ️ শুধুমাত্র অ্যাডমিনরা ওয়ালেট কানেক্ট করেন।\n"
+            "সাধারণ ইউজাররা গিভঅ্যাওয়ে ক্লেইম করার সময় সরাসরি BEP20 (BSC) অ্যাড্রেস পাঠাবেন।",
             reply_markup=user_bottom_menu_keyboard(),
         )
         return
@@ -308,25 +312,18 @@ async def msg_btn_wallet(
         )
         return
 
-    engine_label = (
-        "Binance Agentic Wallet (MPC Keyless)"
-        if is_baw_bundle(admin.encrypted_agent_key)
-        else "Web3 Bridge (AES-256)"
-    )
     extra_id = (
-        f"🆔 <b>Agent ID / Owner:</b> <code>{escape(admin.owner_wallet_address)}</code>\n"
+        f"🆔 <b>এজেন্ট আইডি:</b> <code>{escape(admin.owner_wallet_address)}</code>\n"
         if admin.owner_wallet_address and admin.owner_wallet_address != admin.wallet_address
         else ""
     )
     text = (
-        f"💼 <b>Binance Agent Wallet Status</b>\n\n"
-        f"🟢 <b>Status:</b> Connected &amp; Ready\n"
-        f"🔐 <b>Engine:</b> {engine_label}\n"
-        f"🏦 <b>Payout Wallet (BEP20):</b>\n<code>{escape(admin.wallet_address)}</code>\n"
+        f"💼 <b>ওয়ালেট স্ট্যাটাস</b>\n\n"
+        f"🟢 <b>স্ট্যাটাস:</b> কানেক্টেড\n"
+        f"🏦 <b>অ্যাড্রেস (BEP20):</b>\n<code>{escape(admin.wallet_address)}</code>\n"
         f"{extra_id}"
-        f"🌐 <b>Network:</b> BNB Smart Chain Mainnet (Chain ID: {settings.bsc_chain_id})\n"
-        f"💵 <b>Token:</b> BEP20 USDT (<code>{escape(short_address(settings.usdt_contract_address))}</code>)\n\n"
-        f"Deposit BEP20 USDT + a small amount of BNB for gas into your Payout Wallet to fund giveaways."
+        f"🌐 <b>নেটওয়ার্ক:</b> BSC (BEP20 USDT)\n\n"
+        f"<i>অটো-পেআউটের জন্য ওয়ালেটে USDT + সামান্য BNB রাখুন এবং Developer Mode অন রাখুন।</i>"
     )
     await message.answer(
         text,
@@ -344,7 +341,7 @@ async def msg_btn_manage_admins(
 ) -> None:
     await state.clear()
     if not admin or admin.role != "OWNER":
-        await message.answer("⛔ Owner access only.")
+        await message.answer("⛔ এই অপশনটি শুধুমাত্র ওনারের জন্য।")
         return
 
     admins = await repo.list_active_admins()
@@ -366,9 +363,9 @@ async def msg_btn_active_giveaways(
     giveaways = await repo.list_public_active_giveaways(limit=10)
     if not giveaways:
         await message.answer(
-            "🎁 <b>Active Public Giveaways</b>\n\n"
-            "There are no public FCFS giveaways open right now.\n"
-            "<i>If you have a channel link for a Priority Giveaway, open that link directly to claim!</i>",
+            "🎁 <b>চলমান পাবলিক গিভঅ্যাওয়ে</b>\n\n"
+            "বর্তমানে কোনো পাবলিক FCFS গিভঅ্যাওয়ে চালু নেই।\n"
+            "<i>Priority গিভঅ্যাওয়ের জন্য চ্যানেলে শেয়ার করা লিংকে ক্লিক করুন।</i>",
             parse_mode="HTML",
             reply_markup=user_bottom_menu_keyboard(),
         )
@@ -376,8 +373,8 @@ async def msg_btn_active_giveaways(
 
     bot_username = await repo.cache.get_bot_username(bot)
     await message.answer(
-        f"🎁 <b>Live Active Giveaways ({len(giveaways)})</b>\n\n"
-        f"Tap any giveaway below to verify required channels and claim your instant BEP20 USDT reward:",
+        f"🎁 <b>চলমান গিভঅ্যাওয়ে ({len(giveaways)} টি)</b>\n\n"
+        f"নিচের যেকোনো গিভঅ্যাওয়েতে ক্লিক করে চ্যানেল ভেরিফাই করুন এবং BEP20 USDT ক্লেইম করুন:",
         parse_mode="HTML",
         reply_markup=public_giveaways_keyboard(giveaways, bot_username),
     )
@@ -398,9 +395,9 @@ async def msg_btn_my_claims(
     claims = await repo.list_user_claims(user.id, limit=15)
     if not claims:
         await message.answer(
-            "📊 <b>My Claims &amp; Status</b>\n\n"
-            "You haven't claimed any giveaways yet.\n"
-            "Tap <b>🎁 Active Giveaways</b> below or open a giveaway link from your channel to get started!",
+            "📊 <b>আমার ক্লেইম ও স্ট্যাটাস</b>\n\n"
+            "আপনি এখনও কোনো গিভঅ্যাওয়ে ক্লেইম করেননি।\n"
+            "নিচের <b>🎁 চলমান গিভঅ্যাওয়ে</b> বাটনে ট্যাপ করুন অথবা চ্যানেলের লিংক থেকে ক্লেইম করুন।",
             parse_mode="HTML",
             reply_markup=user_bottom_menu_keyboard(),
         )
@@ -411,11 +408,11 @@ async def msg_btn_my_claims(
     base_url = settings.bscscan_base_url.rstrip("/")
 
     lines = [
-        "📊 <b>My Claims &amp; Status</b>",
-        f"🏆 <b>Total Paid Claims:</b> {len(paid_claims)}",
-        f"💵 <b>Total Received:</b> <b>{format_usd(total_usd)}</b> (BEP20 USDT)",
+        "📊 <b>আমার ক্লেইম ও স্ট্যাটাস</b>",
+        f"🏆 <b>সফল ক্লেইম:</b> {len(paid_claims)} টি",
+        f"💵 <b>মোট প্রাপ্তি:</b> <b>{format_usd(total_usd)}</b> (BEP20 USDT)",
         "",
-        "<b>Recent Payouts:</b>",
+        "<b>সাম্প্রতিক পেআউট:</b>",
     ]
     for idx, c in enumerate(claims[:10], start=1):
         status_icon = "✅" if c.status == "PAID" else ("⏳" if c.status == "PROCESSING" else "❌")
@@ -425,7 +422,7 @@ async def msg_btn_my_claims(
         else:
             tx_part = escape(c.status)
         lines.append(
-            f"{idx}. {status_icon} Giveaway #{c.giveaway_id} — <b>{amt}</b> | "
+            f"{idx}. {status_icon} গিভঅ্যাওয়ে #{c.giveaway_id} — <b>{amt}</b> | "
             f"<code>{escape(short_address(c.wallet_address))}</code> | {tx_part}"
         )
 
@@ -444,12 +441,12 @@ async def msg_btn_how_to_claim(
 ) -> None:
     await state.clear()
     await message.answer(
-        "ℹ️ <b>How to Claim BEP20 USDT Giveaways</b>\n\n"
-        "1️⃣ Open a giveaway link from your channel (or tap <b>🎁 Active Giveaways</b> below).\n"
-        "2️⃣ Join all required Telegram channels and tap <b>✅ Check &amp; Verify</b>.\n"
-        "3️⃣ Tap <b>🎁 Claim Now — Your $X.XX</b> and paste your <b>BEP20 (BNB Smart Chain)</b> wallet address (`0x...`).\n"
-        "4️⃣ Receive your <b>BEP20 USDT</b> payout automatically on-chain with a BscScan proof link!\n\n"
-        "⚠️ <i>One claim per Telegram account and per wallet address per giveaway.</i>",
+        "ℹ️ <b>কীভাবে BEP20 USDT ক্লেইম করবেন?</b>\n\n"
+        "১️⃣ চ্যানেলের গিভঅ্যাওয়ে লিংক খুলুন (অথবা <b>🎁 চলমান গিভঅ্যাওয়ে</b> দেখুন)।\n"
+        "২️⃣ প্রয়োজনীয় চ্যানেলগুলোতে জয়েন করে <b>✅ চেক ও ভেরিফাই</b> বাটনে চাপুন।\n"
+        "৩️⃣ <b>🎁 এখনই ক্লেইম করুন</b> বাটনে ট্যাপ করে আপনার <b>BEP20 (BSC)</b> ওয়ালেট অ্যাড্রেস (`0x...`) পাঠান।\n"
+        "৪️⃣ সাথে সাথে আপনার ওয়ালেটে <b>BEP20 USDT</b> চলে যাবে এবং BscScan প্রুফ পাবেন।\n\n"
+        "⚠️ <i>প্রতিটি গিভঅ্যাওয়েতে এক অ্যাকাউন্ট ও এক ওয়ালেট থেকে একবারই ক্লেইম করা যাবে।</i>",
         parse_mode="HTML",
         reply_markup=user_bottom_menu_keyboard(),
     )
@@ -466,7 +463,7 @@ async def cb_admin_home(
 ) -> None:
     await state.clear()
     if not admin:
-        await callback.answer("⛔ Admin access required.", show_alert=True)
+        await callback.answer("⛔ অ্যাডমিন পারমিশন প্রয়োজন।", show_alert=True)
         return
 
     await callback.answer()

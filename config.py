@@ -176,6 +176,10 @@ class Settings:
     db_pool_recycle: int = 1800
     db_statement_cache_size: int = 0  # Required for Supabase PgBouncer transaction pooler
 
+    # Health Check Tuning (Fast & Bounded for Render / UptimeRobot)
+    health_db_timeout_seconds: float = 1.8
+    health_cache_ttl_seconds: float = 2.0
+
     # Security & Encryption (Auto-Derived When Not Set in Env)
     master_encryption_key: str = ""
     encryption_key_auto_derived: bool = False
