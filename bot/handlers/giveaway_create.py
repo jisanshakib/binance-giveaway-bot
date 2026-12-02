@@ -11,6 +11,7 @@ from aiogram import Bot, F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
+from blockchain.baw_service import BawWalletService
 from blockchain.bsc_service import BSCService
 from bot.formatters import (
     build_giveaway_deep_link,
@@ -129,9 +130,12 @@ def _format_prelaunch_summary(data: dict[str, Any], wallet_address: str) -> str:
 @router.callback_query(F.data == "gw_create:start")
 async def cb_create_start(
     callback: CallbackQuery,
+    bot: Bot,
     admin: Admin | None,
     settings: Settings,
     repo: GiveawayRepository,
+    bsc_service: BSCService,
+    baw_service: BawWalletService,
     state: FSMContext,
 ) -> None:
     if not admin:
@@ -145,12 +149,15 @@ async def cb_create_start(
     if not admin.is_wallet_connected or not admin.wallet_address or not admin.encrypted_agent_key:
         await send_wallet_connect_qr_and_link(
             callback.message,  # type: ignore[arg-type]
+            bot=bot,
             admin=admin,
             settings=settings,
             repo=repo,
+            bsc_service=bsc_service,
+            baw_service=baw_service,
             header_note=(
                 "⛔ <b>Step 1 — Agent Wallet Required!</b>\n"
-                "You must connect your Binance Agent Payout Wallet before creating a giveaway."
+                "You must connect your Binance Agentic Wallet before creating a giveaway."
             ),
         )
         return

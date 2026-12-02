@@ -7,7 +7,9 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 
+from blockchain.baw_service import BawWalletService
 from blockchain.bsc_service import BSCService
+from blockchain.crypto import SecretCipher
 from bot.handlers import (
     giveaway_control,
     giveaway_create,
@@ -19,7 +21,6 @@ from bot.handlers import (
 from bot.middlewares import AdminResolutionMiddleware
 from config import Settings
 from database.repository import GiveawayRepository
-from blockchain.crypto import SecretCipher
 
 
 def create_bot_and_dispatcher(
@@ -27,6 +28,7 @@ def create_bot_and_dispatcher(
     settings: Settings,
     repo: GiveawayRepository,
     bsc_service: BSCService,
+    baw_service: BawWalletService,
     cipher: SecretCipher,
 ) -> tuple[Bot, Dispatcher]:
     """Instantiate configured aiogram Bot and Dispatcher with DI and middlewares."""
@@ -41,6 +43,7 @@ def create_bot_and_dispatcher(
     dp["settings"] = settings
     dp["repo"] = repo
     dp["bsc_service"] = bsc_service
+    dp["baw_service"] = baw_service
     dp["cipher"] = cipher
 
     # Auto-resolve Owner/Admin & auto-bind @username -> telegram_user_id

@@ -319,13 +319,14 @@ async def msg_receive_bep20_wallet(
         parse_mode="HTML",
     )
 
-    # Execute on-chain BEP20 USDT payout + on-chain receipt verification
+    # Execute on-chain BEP20 USDT payout (via baw MPC or fallback key) + receipt & Transfer log verification
     try:
         payout = await bsc_service.send_usdt_payout(
             encrypted_agent_key=creator.encrypted_agent_key,  # type: ignore[arg-type]
             expected_sender_address=creator.wallet_address,  # type: ignore[arg-type]
             recipient_address=checksum_addr,
             amount_usd=claim.amount_usd,
+            admin_id=creator.id,
         )
     except PayoutRevertedError as exc:
         # Transaction reverted on-chain (status == 0): free slot cleanly so counts remain exact
@@ -383,6 +384,13 @@ async def msg_receive_bep20_wallet(
         except Exception:
             pass
         return
+
+    # Persist refreshed encrypted baw session bundle in Supabase if updated during MPC signing
+    if payout.refreshed_encrypted_bundle:
+        try:
+            await repo.update_admin_encrypted_bundle(creator.id, payout.refreshed_encrypted_bundle)
+        except Exception as bundle_exc:
+            logger.warning("Non-fatal error persisting refreshed baw bundle for admin_id=%s: %s", creator.id, bundle_exc)
 
     # Finalize PAID claim and check if 100% completed
     finalized = await repo.finalize_claim_paid(claim.id, payout.tx_hash)

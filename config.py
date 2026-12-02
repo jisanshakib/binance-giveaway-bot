@@ -9,9 +9,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import tempfile
 from dataclasses import dataclass, field
 from decimal import Decimal
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -127,6 +129,29 @@ def _detect_app_base_url(port: int) -> str:
     return f"http://localhost:{port}"
 
 
+def _detect_baw_bin_path() -> str:
+    """Auto-detect @binance/agentic-wallet (baw) CLI entry script."""
+    explicit = os.getenv("BAW_BIN_PATH", "").strip()
+    if explicit:
+        return explicit
+    candidates = (
+        Path("/opt/baw/node_modules/@binance/agentic-wallet/dist/index.js"),
+        Path(__file__).resolve().parent / "node_modules" / "@binance" / "agentic-wallet" / "dist" / "index.js",
+    )
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return str(candidates[0])
+
+
+def _detect_baw_session_root() -> str:
+    """Default writable directory for isolated per-admin baw sessions."""
+    explicit = os.getenv("BAW_SESSION_ROOT", "").strip()
+    if explicit:
+        return explicit
+    return str(Path(tempfile.gettempdir()) / "baw-sessions")
+
+
 @dataclass(frozen=True)
 class Settings:
     """Strongly typed runtime configuration for Bot, Web Bridge, DB, and BSC."""
@@ -168,6 +193,10 @@ class Settings:
     min_reward_usd: Decimal = Decimal("0.01")
     max_reward_usd: Decimal = Decimal("10000.00")
     bscscan_base_url: str = "https://bscscan.com"
+
+    # Binance Agentic Wallet (@binance/agentic-wallet CLI)
+    baw_bin_path: str = "/opt/baw/node_modules/@binance/agentic-wallet/dist/index.js"
+    baw_session_root: str = "/tmp/baw-sessions"
 
     # Logging
     log_level: str = "INFO"
@@ -274,5 +303,7 @@ def get_settings() -> Settings:
         min_reward_usd=_parse_decimal("MIN_REWARD_USD", "0.01"),
         max_reward_usd=_parse_decimal("MAX_REWARD_USD", "10000.00"),
         bscscan_base_url=(os.getenv("BSCSCAN_BASE_URL", "").strip() or "https://bscscan.com").rstrip("/"),
+        baw_bin_path=_detect_baw_bin_path(),
+        baw_session_root=_detect_baw_session_root(),
         log_level=(os.getenv("LOG_LEVEL", "").strip() or "INFO").upper(),
     )

@@ -15,11 +15,15 @@ from web3 import AsyncHTTPProvider, AsyncWeb3
 from web3.exceptions import TimeExhausted
 from web3.middleware import ExtraDataToPOAMiddleware
 
+from blockchain.baw_service import BawCLIError, BawWalletService, is_baw_bundle
 from blockchain.constants import ERC20_MINIMAL_ABI
-from config import Settings
 from blockchain.crypto import SecretCipher, constant_time_equals
+from config import Settings
 
 logger = logging.getLogger(__name__)
+
+# keccak256("Transfer(address,address,uint256)")
+ERC20_TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 
 
 @dataclass(frozen=True)
@@ -66,9 +70,11 @@ class PayoutResult:
     recipient_address: str
     amount_usd: Decimal
     amount_wei: int
-    nonce_used: int
+    nonce_used: int | None = None
     confirmed_on_chain: bool = True
     block_number: int | None = None
+    transfer_log_verified: bool = False
+    refreshed_encrypted_bundle: str | None = None
 
 
 class PayoutBroadcastError(RuntimeError):
@@ -84,11 +90,17 @@ class PayoutRevertedError(RuntimeError):
 
 
 class BSCService:
-    """High-security async BSC BEP20 USDT engine with per-wallet nonce locking, receipt verification, & RPC failover."""
+    """High-security async BSC BEP20 USDT engine supporting @binance/agentic-wallet (baw) MPC + Web3 fallback."""
 
-    def __init__(self, settings: Settings, cipher: SecretCipher) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        cipher: SecretCipher,
+        baw_service: BawWalletService | None = None,
+    ) -> None:
         self._settings = settings
         self._cipher = cipher
+        self._baw = baw_service
         self._rpc_urls: list[str] = [settings.bsc_rpc_url, *settings.bsc_fallback_rpc_urls]
         self._active_rpc_index = 0
         self._w3 = self._build_web3(self._rpc_urls[0])
@@ -391,6 +403,110 @@ class BSCService:
             slots_checked=slots_count,
         )
 
+    def encode_usdt_transfer_calldata(self, recipient_checksum: str, amount_wei: int) -> str:
+        """Encode standard ERC-20 transfer(address,uint256) calldata for BEP20 USDT."""
+        contract = self._usdt_contract()
+        # web3.py v7 uses _encode_transaction_data() on ContractFunction
+        fn = contract.functions.transfer(recipient_checksum, amount_wei)
+        if hasattr(fn, "_encode_transaction_data"):
+            data = fn._encode_transaction_data()
+        else:
+            data = contract.encode_abi("transfer", args=[recipient_checksum, amount_wei])
+        return data if str(data).startswith("0x") else f"0x{data}"
+
+    def _verify_erc20_transfer_log(
+        self,
+        receipt: Any,
+        sender_checksum: str,
+        recipient_checksum: str,
+        expected_amount_wei: int,
+    ) -> bool:
+        """Verify on-chain ERC-20 Transfer(from, to, value) log from official BEP20 USDT contract."""
+        usdt_lower = self._usdt_address.lower()
+        sender_lower = sender_checksum.lower()
+        recipient_lower = recipient_checksum.lower()
+        total_transferred = 0
+
+        for log in receipt.get("logs", []) or []:
+            log_addr = str(log.get("address", "")).lower()
+            if log_addr != usdt_lower:
+                continue
+            topics = log.get("topics") or []
+            if len(topics) < 3:
+                continue
+            t0 = topics[0].hex() if hasattr(topics[0], "hex") else str(topics[0])
+            if not t0.startswith("0x"):
+                t0 = "0x" + t0
+            if t0.lower() != ERC20_TRANSFER_TOPIC:
+                continue
+
+            t_from = topics[1].hex() if hasattr(topics[1], "hex") else str(topics[1])
+            t_to = topics[2].hex() if hasattr(topics[2], "hex") else str(topics[2])
+            from_addr = "0x" + t_from.replace("0x", "")[-40:].lower()
+            to_addr = "0x" + t_to.replace("0x", "")[-40:].lower()
+            if from_addr == sender_lower and to_addr == recipient_lower:
+                raw_data = log.get("data", b"")
+                data_hex = raw_data.hex() if hasattr(raw_data, "hex") else str(raw_data)
+                total_transferred += int(data_hex, 16) if data_hex and data_hex != "0x" else 0
+
+        return total_transferred == expected_amount_wei
+
+    async def _wait_and_verify_receipt(
+        self,
+        *,
+        tx_hash: str,
+        sender_checksum: str,
+        recipient_checksum: str,
+        amount_wei: int,
+    ) -> tuple[bool, int | None, bool]:
+        """Poll BSC receipt and verify status == 1 + exact ERC-20 Transfer log."""
+        confirmed_on_chain = False
+        block_number: int | None = None
+        transfer_log_verified = False
+        try:
+            receipt = await self._w3.eth.wait_for_transaction_receipt(
+                tx_hash,
+                timeout=self._settings.tx_receipt_timeout_seconds,
+                poll_latency=1.5,
+            )
+            tx_status = int(receipt.get("status", 0))
+            block_number = int(receipt.get("blockNumber")) if receipt.get("blockNumber") is not None else None
+            if tx_status != 1:
+                logger.error(
+                    "BSC BEP20 USDT payout REVERTED on-chain: tx=%s block=%s",
+                    tx_hash,
+                    block_number,
+                )
+                raise PayoutRevertedError(
+                    tx_hash=tx_hash,
+                    message=f"Transaction reverted on-chain (tx={tx_hash}, status={tx_status}).",
+                )
+            confirmed_on_chain = True
+            transfer_log_verified = self._verify_erc20_transfer_log(
+                receipt, sender_checksum, recipient_checksum, amount_wei
+            )
+            if not transfer_log_verified:
+                logger.error(
+                    "BSC TX %s confirmed, but BEP20 USDT Transfer log did not match expected amount!",
+                    tx_hash,
+                )
+                raise PayoutRevertedError(
+                    tx_hash=tx_hash,
+                    message=f"TX {tx_hash} confirmed, but exact USDT Transfer log was not emitted.",
+                )
+        except PayoutRevertedError:
+            raise
+        except TimeExhausted:
+            logger.warning(
+                "BSC receipt wait timed out after %ds for broadcast tx=%s (recording broadcast hash).",
+                self._settings.tx_receipt_timeout_seconds,
+                tx_hash,
+            )
+        except Exception as exc:
+            logger.warning("Non-fatal receipt polling error for broadcast tx=%s: %s", tx_hash, exc)
+
+        return confirmed_on_chain, block_number, transfer_log_verified
+
     async def send_usdt_payout(
         self,
         *,
@@ -398,8 +514,9 @@ class BSCService:
         expected_sender_address: str,
         recipient_address: str,
         amount_usd: Decimal,
+        admin_id: int | None = None,
     ) -> PayoutResult:
-        """Decrypt admin Agent Key in memory only, sign & broadcast BEP20 USDT transfer, and verify on-chain receipt."""
+        """Execute a BEP20 USDT payout via @binance/agentic-wallet (baw) MPC or encrypted fallback key."""
         sender_checksum = self.to_checksum_address(expected_sender_address)
         recipient_checksum = self.to_checksum_address(recipient_address)
         decimals = await self.get_usdt_decimals()
@@ -410,14 +527,104 @@ class BSCService:
         if amount_wei <= 0:
             raise PayoutBroadcastError("Calculated USDT payout amount in wei is zero.")
 
+        # ------------------------------------------------------------------
+        # PRIMARY ENGINE: @binance/agentic-wallet (baw) Keyless MPC Execution
+        # ------------------------------------------------------------------
+        if is_baw_bundle(encrypted_agent_key):
+            if self._baw is None or not self._baw.is_available():
+                raise PayoutBroadcastError(
+                    "Binance Agentic Wallet CLI (@binance/agentic-wallet) is unavailable on this server."
+                )
+            if admin_id is None:
+                raise PayoutBroadcastError("Missing admin_id for Binance Agentic Wallet session.")
+
+            # 1. Verify Developer Mode & live session before broadcast
+            try:
+                connected = await self._baw.fetch_connected_wallet(
+                    admin_id, stored_bundle=encrypted_agent_key
+                )
+            except BawCLIError as exc:
+                raise PayoutBroadcastError(str(exc)) from exc
+
+            if not constant_time_equals(connected.wallet_address.lower(), sender_checksum.lower()):
+                raise PayoutBroadcastError(
+                    "Connected Binance Agentic Wallet address does not match the registered admin payout wallet."
+                )
+            if connected.settings is not None:
+                ready, reason = connected.settings.is_auto_payout_ready
+                if not ready:
+                    raise PayoutBroadcastError(reason)
+
+            # 2. Simulate ERC-20 transfer via BSC RPC before invoking baw MPC
+            contract = self._usdt_contract()
+            try:
+                est_gas = int(
+                    await contract.functions.transfer(
+                        recipient_checksum, amount_wei
+                    ).estimate_gas({"from": sender_checksum})
+                )
+            except Exception as est_exc:
+                raise PayoutBroadcastError(
+                    f"BEP20 USDT transfer simulation failed (check USDT & BNB gas balance): {est_exc}"
+                ) from est_exc
+
+            calldata = self.encode_usdt_transfer_calldata(recipient_checksum, amount_wei)
+
+            # 3. Execute two-phase baw contract-call (preview -> execute)
+            try:
+                baw_res = await self._baw.execute_contract_call(
+                    admin_id=admin_id,
+                    stored_bundle=connected.encrypted_bundle,
+                    wallet_address=sender_checksum,
+                    to_contract=self._usdt_address,
+                    input_data=calldata,
+                    value_wei=0,
+                    rpc_estimated_gas=est_gas,
+                    fallback_gas_limit=max(100_000, self._settings.erc20_transfer_gas_limit),
+                )
+            except BawCLIError as exc:
+                raise PayoutBroadcastError(str(exc)) from exc
+
+            # 4. Verify on-chain BSC receipt & exact ERC-20 Transfer log
+            confirmed_on_chain, block_number, log_verified = await self._wait_and_verify_receipt(
+                tx_hash=baw_res.tx_hash,
+                sender_checksum=sender_checksum,
+                recipient_checksum=recipient_checksum,
+                amount_wei=amount_wei,
+            )
+            bscscan_url = f"{self._settings.bscscan_base_url}/tx/{baw_res.tx_hash}"
+            logger.info(
+                "BEP20 USDT payout via baw MPC: $%s from %s -> %s | confirmed=%s | log_ok=%s | tx=%s",
+                amount_usd,
+                sender_checksum,
+                recipient_checksum,
+                confirmed_on_chain,
+                log_verified,
+                baw_res.tx_hash,
+            )
+            return PayoutResult(
+                tx_hash=baw_res.tx_hash,
+                bscscan_url=bscscan_url,
+                sender_address=sender_checksum,
+                recipient_address=recipient_checksum,
+                amount_usd=amount_usd,
+                amount_wei=amount_wei,
+                nonce_used=None,
+                confirmed_on_chain=confirmed_on_chain,
+                block_number=block_number,
+                transfer_log_verified=log_verified,
+                refreshed_encrypted_bundle=baw_res.refreshed_encrypted_bundle or connected.encrypted_bundle,
+            )
+
+        # ------------------------------------------------------------------
+        # FALLBACK ENGINE: Web3 Bridge AES-256 Encrypted Key Signing
+        # ------------------------------------------------------------------
         wallet_lock = self._get_wallet_lock(sender_checksum)
 
-        # Phase 1: Per-wallet locked nonce acquisition, short-lived signing, and broadcast
         async with wallet_lock:
             private_key: str | None = None
             raw_tx: bytes | None = None
             try:
-                # Decrypt signer key strictly inside this short-lived scope
                 private_key = self._cipher.decrypt(encrypted_agent_key)
                 acct = Account.from_key(private_key)
                 if not constant_time_equals(acct.address.lower(), sender_checksum.lower()):
@@ -425,7 +632,6 @@ class BSCService:
                         "Decrypted agent key does not match the registered admin payout wallet."
                     )
 
-                # Fetch pending nonce & gas price via RPC failover
                 async def _prepare_chain_params():
                     pending_nonce, gas_price = await asyncio.gather(
                         self._w3.eth.get_transaction_count(sender_checksum, "pending"),
@@ -435,7 +641,6 @@ class BSCService:
 
                 pending_nonce, gas_price_wei = await self._call_with_failover(_prepare_chain_params)
 
-                # Prevent rapid-burst nonce reuse if mempool lags slightly behind RPC
                 wallet_key = sender_checksum.lower()
                 last_nonce = self._last_nonces.get(wallet_key)
                 nonce = pending_nonce if last_nonce is None else max(pending_nonce, last_nonce + 1)
@@ -450,7 +655,6 @@ class BSCService:
                 )
 
                 contract = self._usdt_contract()
-                # Estimate gas safely with floor/ceiling bounds
                 try:
                     est_gas = await contract.functions.transfer(
                         recipient_checksum, amount_wei
@@ -483,10 +687,8 @@ class BSCService:
             except Exception as exc:
                 raise PayoutBroadcastError(f"Failed to prepare/sign BSC transaction: {exc}") from exc
             finally:
-                # Immediately discard plaintext key reference from memory
                 private_key = None
 
-            # Broadcast signed transaction while still holding the wallet nonce lock
             try:
                 tx_hash_bytes = await self._w3.eth.send_raw_transaction(raw_tx)
                 tx_hash = tx_hash_bytes.hex()
@@ -494,43 +696,15 @@ class BSCService:
                     tx_hash = "0x" + tx_hash
                 self._last_nonces[sender_checksum.lower()] = nonce
             except Exception as exc:
-                # Reset local nonce cache if node rejected nonce
                 self._last_nonces.pop(sender_checksum.lower(), None)
                 raise PayoutBroadcastError(f"BSC transaction broadcast failed: {exc}") from exc
 
-        # Phase 2: Verify on-chain transaction receipt outside wallet lock so concurrent payouts aren't blocked
-        confirmed_on_chain = False
-        block_number: int | None = None
-        try:
-            receipt = await self._w3.eth.wait_for_transaction_receipt(
-                tx_hash,
-                timeout=self._settings.tx_receipt_timeout_seconds,
-                poll_latency=1.5,
-            )
-            tx_status = int(receipt.get("status", 0))
-            block_number = int(receipt.get("blockNumber")) if receipt.get("blockNumber") is not None else None
-            if tx_status != 1:
-                logger.error(
-                    "BSC BEP20 USDT payout REVERTED on-chain: tx=%s block=%s",
-                    tx_hash,
-                    block_number,
-                )
-                raise PayoutRevertedError(
-                    tx_hash=tx_hash,
-                    message=f"Transaction reverted on-chain (tx={tx_hash}, status={tx_status}).",
-                )
-            confirmed_on_chain = True
-        except PayoutRevertedError:
-            raise
-        except TimeExhausted:
-            # Broadcast succeeded & tx is in BSC mempool; keep tx_hash recorded so we never double-spend
-            logger.warning(
-                "BSC receipt wait timed out after %ds for broadcast tx=%s (recording broadcast hash).",
-                self._settings.tx_receipt_timeout_seconds,
-                tx_hash,
-            )
-        except Exception as exc:
-            logger.warning("Non-fatal receipt polling error for broadcast tx=%s: %s", tx_hash, exc)
+        confirmed_on_chain, block_number, log_verified = await self._wait_and_verify_receipt(
+            tx_hash=tx_hash,
+            sender_checksum=sender_checksum,
+            recipient_checksum=recipient_checksum,
+            amount_wei=amount_wei,
+        )
 
         bscscan_url = f"{self._settings.bscscan_base_url}/tx/{tx_hash}"
         logger.info(
@@ -552,4 +726,5 @@ class BSCService:
             nonce_used=nonce,
             confirmed_on_chain=confirmed_on_chain,
             block_number=block_number,
+            transfer_log_verified=log_verified,
         )

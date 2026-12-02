@@ -346,6 +346,51 @@ class GiveawayRepository:
                 await session.flush()
                 return admin, ws
 
+    async def bind_admin_baw_wallet(
+        self,
+        *,
+        admin_id: int,
+        wallet_address: str,
+        encrypted_bundle: str,
+        agent_id_name: str | None = None,
+    ) -> Admin | None:
+        """Bind a verified @binance/agentic-wallet (baw) MPC session bundle to an admin."""
+        now = datetime.now(timezone.utc)
+        async with self._session_factory() as session:
+            async with session.begin():
+                admin = await session.get(Admin, admin_id, with_for_update=True)
+                if not admin or not admin.is_active:
+                    return None
+                admin.is_wallet_connected = True
+                admin.wallet_address = wallet_address
+                admin.owner_wallet_address = agent_id_name or wallet_address
+                admin.encrypted_agent_key = encrypted_bundle
+                admin.wallet_connected_at = now
+                await session.flush()
+                return admin
+
+    async def update_admin_encrypted_bundle(self, admin_id: int, encrypted_bundle: str) -> None:
+        """Persist refreshed encrypted baw session tokens without interrupting active giveaways."""
+        async with self._session_factory() as session:
+            async with session.begin():
+                admin = await session.get(Admin, admin_id, with_for_update=True)
+                if admin and admin.is_wallet_connected:
+                    admin.encrypted_agent_key = encrypted_bundle
+
+    async def list_connected_baw_admins(self) -> list[Admin]:
+        """Return all active admins connected via @binance/agentic-wallet (baw) for startup restoration."""
+        async with self._session_factory() as session:
+            res = await session.execute(
+                select(Admin).where(
+                    and_(
+                        Admin.is_active.is_(True),
+                        Admin.is_wallet_connected.is_(True),
+                        Admin.encrypted_agent_key.like("baw_bundle:%"),
+                    )
+                )
+            )
+            return list(res.scalars().all())
+
     async def disconnect_admin_wallet(self, admin_id: int) -> Admin | None:
         async with self._session_factory() as session:
             async with session.begin():

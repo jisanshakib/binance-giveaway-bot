@@ -14,6 +14,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.types import BotCommand
 from fastapi import FastAPI
 
+from blockchain.baw_service import BawWalletService
 from blockchain.bsc_service import BSCService
 from blockchain.crypto import SecretCipher, SensitiveDataLogFilter
 from bot.instance import create_bot_and_dispatcher
@@ -103,14 +104,24 @@ def build_application(settings: Settings | None = None) -> FastAPI:
     cipher = SecretCipher(cfg.master_encryption_key)
     db_manager = DatabaseManager(cfg)
     repo = GiveawayRepository(db_manager.session_factory)
-    bsc_service = BSCService(cfg, cipher)
+    baw_service = BawWalletService(
+        baw_bin_path=cfg.baw_bin_path,
+        session_root=cfg.baw_session_root,
+        cipher=cipher,
+    )
+    bsc_service = BSCService(cfg, cipher, baw_service=baw_service)
     bot, dp = create_bot_and_dispatcher(
         settings=cfg,
         repo=repo,
         bsc_service=bsc_service,
+        baw_service=baw_service,
         cipher=cipher,
     )
-    health_state = RuntimeHealthState(bot_running=False, run_mode=cfg.run_mode)
+    health_state = RuntimeHealthState(
+        bot_running=False,
+        baw_ready=baw_service.is_available(),
+        run_mode=cfg.run_mode,
+    )
 
     polling_task: asyncio.Task | None = None
 
@@ -119,11 +130,12 @@ def build_application(settings: Settings | None = None) -> FastAPI:
         nonlocal polling_task
         key_source = "auto-derived (deterministic)" if cfg.encryption_key_auto_derived else "env"
         logger.info(
-            "Starting Multi-Admin Binance Web3 Giveaway Bot | mode=%s | base_url=%s | port=%d | key=%s",
+            "Starting Multi-Admin Binance Web3 Giveaway Bot | mode=%s | base_url=%s | port=%d | key=%s | baw_ready=%s",
             cfg.run_mode,
             cfg.normalized_app_domain,
             cfg.port,
             key_source,
+            baw_service.is_available(),
         )
 
         # 1. Verify/initialize database schema & seed Owner (with transient retry)
@@ -134,6 +146,25 @@ def build_application(settings: Settings | None = None) -> FastAPI:
             attempts=3,
             base_delay=1.5,
         )
+
+        # 1b. Restore all connected admins' encrypted @binance/agentic-wallet sessions onto disk
+        if baw_service.is_available():
+            try:
+                baw_admins = await repo.list_connected_baw_admins()
+                restored_cnt = 0
+                for adm in baw_admins:
+                    if baw_service.restore_session_from_encrypted_bundle(
+                        adm.id, adm.encrypted_agent_key, force=False
+                    ):
+                        restored_cnt += 1
+                if baw_admins:
+                    logger.info(
+                        "Restored %d/%d connected Binance Agentic Wallet session(s) from Supabase.",
+                        restored_cnt,
+                        len(baw_admins),
+                    )
+            except Exception as exc:
+                logger.warning("Startup baw session restoration warning: %s", exc)
 
         # 2. Register clean Telegram command menu
         try:

@@ -45,6 +45,7 @@ class RuntimeHealthState:
     """Shared lightweight runtime health state updated by FastAPI lifespan & bot supervisor."""
 
     bot_running: bool = False
+    baw_ready: bool = False
     run_mode: str = "webhook"
     started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -147,6 +148,7 @@ def create_fastapi_app(
                 "service": "binance-giveaway-bot",
                 "bot_running": bot_running,
                 "db_connected": db_connected,
+                "baw_ready": bool(runtime_health.baw_ready),
                 "run_mode": runtime_health.run_mode,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             },

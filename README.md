@@ -27,7 +27,8 @@ binance-giveaway-bot/
 │   ├── app.py
 │   └── templates/
 │       └── connect_wallet.html
-├── blockchain/              # BSC BEP20 USDT balance checker, nonce-safe payouts & AES-256/JWT crypto
+├── blockchain/              # BSC BEP20 USDT engine, @binance/agentic-wallet (baw) MPC & AES-256/JWT
+│   ├── baw_service.py       # Real @binance/agentic-wallet CLI wrapper (QR pairing, session persistence, MPC)
 │   ├── bsc_service.py
 │   ├── constants.py
 │   └── crypto.py
