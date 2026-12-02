@@ -63,26 +63,21 @@ binance-giveaway-bot/
 2. Paste the full contents of `database/schema.sql` and click **Run**.
 3. Copy your Supabase PostgreSQL connection string (`DATABASE_URL`).
 
-### 3. Configure Environment Variables (Railway or Render)
-Set these variables in your Railway **Variables** tab or Render **Environment** tab (see `.env.example` for defaults):
+### 3. Configure Environment Variables (ONLY 4 Required on Render / Railway!)
+Add just these **4 variables** in your Railway **Variables** tab or Render **Environment** tab:
 
-| Variable | Description |
-|---|---|
-| `BOT_TOKEN` | Telegram Bot Token from `@BotFather` |
-| `OWNER_ID` | Your numeric Telegram User ID |
-| `OWNER_USERNAME` | Your Telegram username (without `@`) |
-| `DATABASE_URL` | Supabase PostgreSQL connection URI |
-| `APP_DOMAIN` | Your Railway/Render public HTTPS URL (e.g., `https://your-app.up.railway.app`) |
-| `RUN_MODE` | `webhook` for Railway/Render production (`polling` for local dev) |
-| `MASTER_ENCRYPTION_KEY` | Random 32+ char secret for AES-256-GCM key encryption |
-| `JWT_SECRET_KEY` | Random 32+ char secret for single-use wallet connect tokens |
-| `WEBHOOK_SECRET` | Random 32+ char secret for Telegram webhook header validation |
-| `WALLETCONNECT_PROJECT_ID` | Optional Reown/WalletConnect v2 Project ID |
+| # | Variable | Accepted Aliases | Description |
+|---|---|---|---|
+| 1 | `BOT_TOKEN` | `TELEGRAM_BOT_TOKEN`, `TOKEN` | Telegram Bot Token from `@BotFather` |
+| 2 | `OWNER_ID` | `ADMIN_ID`, `USER_ID` | Numeric Telegram User ID of the Bot Owner |
+| 3 | `OWNER_USERNAME` | `ADMIN_USERNAME`, `USERNAME` | Owner's Telegram username (with or without `@`) |
+| 4 | `DATABASE_URL` | `SUPABASE_DB_URL`, `POSTGRES_URL`, `POSTGRESQL_URL` | Supabase PostgreSQL connection URI |
 
-Generate strong secrets locally with:
-```bash
-python -c "import secrets; print(secrets.token_urlsafe(48))"
-```
+> **Built-In Defaults (Zero Extra Config Needed):**
+> - **Encryption & Session Secrets:** Deterministically derived inside `config.py` from `BOT_TOKEN` + `DATABASE_URL` (consistent across redeploys), or override via `MASTER_ENCRYPTION_KEY`.
+> - **Public URL & Mode:** Auto-detected from `RENDER_EXTERNAL_URL` / `RAILWAY_PUBLIC_DOMAIN` (switches to `webhook` on HTTPS cloud automatically, `polling` locally).
+> - **BSC Mainnet & BEP20 USDT:** Preconfigured to Chain ID `56`, official USDT `0x55d398326f99059ff775485246999027b3197955`, and multi-RPC public BSC fallbacks.
+> - **Wallet Connect Bridge:** Works out-of-the-box with Binance Web3 Wallet / MetaMask / Trust Wallet browser providers (optional `WALLETCONNECT_PROJECT_ID` enables WalletConnect v2 QR modal too).
 
 ### 4. Deploy
 - **Railway:** Create a new project from your GitHub repo -> Railway auto-detects `railway.json` & `Dockerfile`, binds `$PORT`, and monitors `/health`.

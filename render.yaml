@@ -6,33 +6,11 @@ services:
     healthCheckPath: /health
     autoDeploy: true
     envVars:
-      - key: RUN_MODE
-        value: webhook
-      - key: PORT
-        value: "10000"
       - key: BOT_TOKEN
         sync: false
       - key: OWNER_ID
         sync: false
       - key: OWNER_USERNAME
         sync: false
-      - key: APP_DOMAIN
-        sync: false
       - key: DATABASE_URL
         sync: false
-      - key: MASTER_ENCRYPTION_KEY
-        sync: false
-      - key: JWT_SECRET_KEY
-        sync: false
-      - key: WEBHOOK_SECRET
-        sync: false
-      - key: WALLETCONNECT_PROJECT_ID
-        sync: false
-      - key: BSC_RPC_URL
-        value: https://bsc-dataseed.binance.org/
-      - key: BSC_CHAIN_ID
-        value: "56"
-      - key: USDT_CONTRACT_ADDRESS
-        value: "0x55d398326f99059ff775485246999027b3197955"
-      - key: LOG_LEVEL
-        value: INFO

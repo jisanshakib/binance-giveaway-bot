@@ -117,7 +117,14 @@ def build_application(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         nonlocal polling_task
-        logger.info("Starting Multi-Admin Binance Web3 Giveaway Bot (mode=%s)...", cfg.run_mode)
+        key_source = "auto-derived (deterministic)" if cfg.encryption_key_auto_derived else "env"
+        logger.info(
+            "Starting Multi-Admin Binance Web3 Giveaway Bot | mode=%s | base_url=%s | port=%d | key=%s",
+            cfg.run_mode,
+            cfg.normalized_app_domain,
+            cfg.port,
+            key_source,
+        )
 
         # 1. Verify/initialize database schema & seed Owner (with transient retry)
         await _retry_async("Database init", db_manager.init_tables, attempts=3, base_delay=2.0)

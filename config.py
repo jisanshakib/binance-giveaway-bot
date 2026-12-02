@@ -1,7 +1,12 @@
-"""Application configuration loaded from environment variables."""
+"""Application configuration — requires ONLY BOT_TOKEN, OWNER_ID, OWNER_USERNAME, and DATABASE_URL.
+
+All other settings (AES/Fernet encryption key, JWT/webhook secrets, BSC RPCs, BEP20 USDT contract,
+public platform URL, run mode, and port) have safe built-in defaults and automatic platform detection.
+"""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 from dataclasses import dataclass, field
@@ -10,18 +15,40 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from dotenv import load_dotenv
+try:
+    from dotenv import load_dotenv
+except ImportError:  # pragma: no cover
+    def load_dotenv(*_args, **_kwargs) -> bool:
+        return False
 
 load_dotenv()
 
 # Query params accepted by libpq/Supabase URLs that asyncpg rejects as kwargs
 _INCOMPATIBLE_ASYNCPG_PARAMS = {"sslmode", "pgbouncer", "connection_limit", "channel_binding"}
 
+DEFAULT_BSC_RPC_URL = "https://bsc-dataseed.binance.org/"
+DEFAULT_BSC_FALLBACK_RPCS: tuple[str, ...] = (
+    "https://bsc-dataseed1.defibit.io/",
+    "https://bsc-dataseed1.ninicoin.io/",
+    "https://bsc.publicnode.com",
+)
+DEFAULT_USDT_CONTRACT = "0x55d398326f99059ff775485246999027b3197955"
 
-def _require_env(name: str) -> str:
-    value = os.getenv(name, "").strip()
+
+def _get_env_any(*names: str, default: str = "") -> str:
+    """Return the first non-empty environment variable value among the given aliases."""
+    for name in names:
+        value = os.getenv(name, "").strip()
+        if value:
+            return value
+    return default
+
+
+def _require_env_any(*names: str) -> str:
+    value = _get_env_any(*names)
     if not value:
-        raise ValueError(f"Missing required environment variable: {name}")
+        joined = " / ".join(names)
+        raise ValueError(f"Missing required environment variable: set {names[0]} (aliases: {joined})")
     return value
 
 
@@ -31,16 +58,35 @@ def _parse_int(name: str, default: int) -> int:
         return default
     try:
         return int(raw)
-    except ValueError as exc:
-        raise ValueError(f"Environment variable {name} must be an integer, got: {raw!r}") from exc
+    except ValueError:
+        return default
 
 
 def _parse_decimal(name: str, default: str) -> Decimal:
-    raw = os.getenv(name, default).strip()
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return Decimal(default)
     try:
         return Decimal(raw)
-    except Exception as exc:
-        raise ValueError(f"Environment variable {name} must be a decimal, got: {raw!r}") from exc
+    except Exception:
+        return Decimal(default)
+
+
+def derive_deterministic_fernet_key(bot_token: str, database_url: str) -> str:
+    """Deterministically derive a valid 32-byte URL-safe Fernet key from BOT_TOKEN + DATABASE_URL.
+
+    Ensures encrypted wallet keys in Supabase remain decryptable across Render/Railway redeploys
+    without requiring the user to manually manage a separate MASTER_ENCRYPTION_KEY env var.
+    """
+    material = f"{bot_token.strip()}|{database_url.strip()}".encode("utf-8")
+    dk = hashlib.pbkdf2_hmac(
+        "sha256",
+        material,
+        b"binance-web3-giveaway-bot:master-encryption-key:v1",
+        iterations=200_000,
+        dklen=32,
+    )
+    return base64.urlsafe_b64encode(dk).decode("ascii")
 
 
 def sanitize_asyncpg_url(raw_url: str) -> tuple[str, bool]:
@@ -64,46 +110,58 @@ def sanitize_asyncpg_url(raw_url: str) -> tuple[str, bool]:
     return clean_url, ssl_disabled
 
 
+def _detect_app_base_url(port: int) -> str:
+    """Auto-detect public base URL across Render, Railway, or custom APP_BASE_URL / APP_DOMAIN."""
+    explicit = _get_env_any("APP_BASE_URL", "APP_DOMAIN")
+    if explicit:
+        return explicit if explicit.startswith(("http://", "https://")) else f"https://{explicit}"
+
+    render_url = os.getenv("RENDER_EXTERNAL_URL", "").strip()
+    if render_url:
+        return render_url if render_url.startswith(("http://", "https://")) else f"https://{render_url}"
+
+    railway_domain = os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip()
+    if railway_domain:
+        return railway_domain if railway_domain.startswith(("http://", "https://")) else f"https://{railway_domain}"
+
+    return f"http://localhost:{port}"
+
+
 @dataclass(frozen=True)
 class Settings:
     """Strongly typed runtime configuration for Bot, Web Bridge, DB, and BSC."""
 
-    # Telegram Bot
+    # Core 4 Required Inputs
     bot_token: str
     owner_id: int
     owner_username: str = ""
+    database_url: str = ""
+
+    # Transport & Hosting (Auto-Detected on Render & Railway)
     run_mode: Literal["webhook", "polling"] = "webhook"
     webhook_secret: str = ""
-
-    # Web Server & Hosting (Railway / Render)
     app_domain: str = "http://localhost:8000"
     host: str = "0.0.0.0"
     port: int = 8000
     walletconnect_project_id: str = ""
 
-    # Database (Supabase PostgreSQL)
-    database_url: str = ""
+    # Database Pool Tuning
     db_pool_size: int = 10
     db_max_overflow: int = 20
     db_pool_recycle: int = 1800
     db_statement_cache_size: int = 0  # Required for Supabase PgBouncer transaction pooler
 
-    # Security & Encryption
+    # Security & Encryption (Auto-Derived When Not Set in Env)
     master_encryption_key: str = ""
+    encryption_key_auto_derived: bool = False
     jwt_secret_key: str = ""
-    wallet_session_ttl_minutes: int = 10  # Tight 5-10 minute single-use TTL
+    wallet_session_ttl_minutes: int = 10
 
-    # Blockchain (BNB Smart Chain Mainnet - Chain ID 56)
-    bsc_rpc_url: str = "https://bsc-dataseed.binance.org/"
-    bsc_fallback_rpc_urls: tuple[str, ...] = field(
-        default_factory=lambda: (
-            "https://bsc-dataseed1.defibit.io/",
-            "https://bsc-dataseed1.ninicoin.io/",
-            "https://bsc.publicnode.com",
-        )
-    )
+    # Blockchain (BNB Smart Chain Mainnet - Chain ID 56, BEP20 USDT)
+    bsc_rpc_url: str = DEFAULT_BSC_RPC_URL
+    bsc_fallback_rpc_urls: tuple[str, ...] = field(default_factory=lambda: DEFAULT_BSC_FALLBACK_RPCS)
     bsc_chain_id: int = 56
-    usdt_contract_address: str = "0x55d398326f99059ff775485246999027b3197955"
+    usdt_contract_address: str = DEFAULT_USDT_CONTRACT
     erc20_transfer_gas_limit: int = 65000
     gas_price_buffer_multiplier: Decimal = Decimal("1.25")
     tx_receipt_timeout_seconds: int = 45
@@ -135,22 +193,39 @@ class Settings:
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    """Load and validate application settings from environment variables."""
-    run_mode_raw = os.getenv("RUN_MODE", "webhook").strip().lower()
-    if run_mode_raw not in ("webhook", "polling"):
-        raise ValueError(f"RUN_MODE must be 'webhook' or 'polling', got: {run_mode_raw!r}")
+    """Load configuration requiring ONLY BOT_TOKEN, OWNER_ID, OWNER_USERNAME (optional-safe), and DATABASE_URL."""
+    # 1. Core 4 inputs with standard alias support
+    bot_token = _require_env_any("BOT_TOKEN", "TELEGRAM_BOT_TOKEN", "TOKEN")
 
-    fallback_raw = os.getenv(
-        "BSC_FALLBACK_RPC_URLS",
-        "https://bsc-dataseed1.defibit.io/,https://bsc-dataseed1.ninicoin.io/,https://bsc.publicnode.com",
-    )
-    fallbacks = tuple(u.strip() for u in fallback_raw.split(",") if u.strip())
+    owner_id_raw = _require_env_any("OWNER_ID", "ADMIN_ID", "USER_ID")
+    try:
+        owner_id = int(owner_id_raw)
+    except ValueError as exc:
+        raise ValueError(f"OWNER_ID must be a numeric Telegram user ID, got: {owner_id_raw!r}") from exc
 
-    master_key = _require_env("MASTER_ENCRYPTION_KEY")
-    if len(master_key) < 16:
-        raise ValueError("MASTER_ENCRYPTION_KEY must be at least 16 characters long.")
+    owner_username = _get_env_any("OWNER_USERNAME", "ADMIN_USERNAME", "USERNAME").lstrip("@").lower()
+    database_url = _require_env_any("DATABASE_URL", "SUPABASE_DB_URL", "POSTGRES_URL", "POSTGRESQL_URL")
 
-    # Domain-separated fallback derivations so secrets are never directly shared or sliced
+    # 2. Port & Platform Public URL Auto-Detection (Render / Railway / Local)
+    port = _parse_int("PORT", 8000)
+    app_domain = _detect_app_base_url(port)
+
+    # 3. Run Mode: honor explicit RUN_MODE, otherwise auto-use webhook on HTTPS cloud and polling locally
+    run_mode_env = os.getenv("RUN_MODE", "").strip().lower()
+    if run_mode_env in ("webhook", "polling"):
+        run_mode: Literal["webhook", "polling"] = run_mode_env  # type: ignore[assignment]
+    else:
+        run_mode = "webhook" if app_domain.startswith("https://") else "polling"
+
+    # 4. Encryption & Session Secrets (safe deterministic fallback inside code if omitted)
+    explicit_master_key = os.getenv("MASTER_ENCRYPTION_KEY", "").strip()
+    if explicit_master_key and len(explicit_master_key) >= 16:
+        master_key = explicit_master_key
+        key_auto_derived = False
+    else:
+        master_key = derive_deterministic_fernet_key(bot_token, database_url)
+        key_auto_derived = True
+
     jwt_secret = os.getenv("JWT_SECRET_KEY", "").strip() or hashlib.sha256(
         f"jwt-session-key:{master_key}".encode("utf-8")
     ).hexdigest()
@@ -158,55 +233,46 @@ def get_settings() -> Settings:
         f"telegram-webhook-secret:{master_key}".encode("utf-8")
     ).hexdigest()[:48]
 
-    # Clamp wallet session TTL to safe short-lived window (5-15 min, default 10 min)
     ttl_minutes = max(5, min(15, _parse_int("WALLET_SESSION_TTL_MINUTES", 10)))
 
-    # Auto-detect Railway / Render public domain if APP_DOMAIN not explicitly set
-    app_domain = os.getenv("APP_DOMAIN", "").strip()
-    if not app_domain:
-        railway_domain = os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip()
-        render_url = os.getenv("RENDER_EXTERNAL_URL", "").strip()
-        if railway_domain:
-            app_domain = (
-                railway_domain
-                if railway_domain.startswith(("http://", "https://"))
-                else f"https://{railway_domain}"
-            )
-        elif render_url:
-            app_domain = render_url
-        else:
-            app_domain = f"http://localhost:{_parse_int('PORT', 8000)}"
+    # 5. BSC Mainnet RPC & BEP20 USDT Defaults
+    bsc_rpc_url = os.getenv("BSC_RPC_URL", "").strip() or DEFAULT_BSC_RPC_URL
+    fallback_raw = os.getenv("BSC_FALLBACK_RPC_URLS", "").strip()
+    fallbacks = (
+        tuple(u.strip() for u in fallback_raw.split(",") if u.strip())
+        if fallback_raw
+        else DEFAULT_BSC_FALLBACK_RPCS
+    )
+    usdt_contract = os.getenv("USDT_CONTRACT_ADDRESS", "").strip() or DEFAULT_USDT_CONTRACT
 
     return Settings(
-        bot_token=_require_env("BOT_TOKEN"),
-        owner_id=_parse_int("OWNER_ID", 0) or int(_require_env("OWNER_ID")),
-        owner_username=os.getenv("OWNER_USERNAME", "").strip().lstrip("@").lower(),
-        run_mode=run_mode_raw,  # type: ignore[arg-type]
+        bot_token=bot_token,
+        owner_id=owner_id,
+        owner_username=owner_username,
+        database_url=database_url,
+        run_mode=run_mode,
         webhook_secret=webhook_secret,
         app_domain=app_domain,
-        host=os.getenv("HOST", "0.0.0.0").strip(),
-        port=_parse_int("PORT", 8000),
+        host=os.getenv("HOST", "0.0.0.0").strip() or "0.0.0.0",
+        port=port,
         walletconnect_project_id=os.getenv("WALLETCONNECT_PROJECT_ID", "").strip(),
-        database_url=_require_env("DATABASE_URL"),
         db_pool_size=_parse_int("DB_POOL_SIZE", 10),
         db_max_overflow=_parse_int("DB_MAX_OVERFLOW", 20),
         db_pool_recycle=_parse_int("DB_POOL_RECYCLE", 1800),
         db_statement_cache_size=_parse_int("DB_STATEMENT_CACHE_SIZE", 0),
         master_encryption_key=master_key,
+        encryption_key_auto_derived=key_auto_derived,
         jwt_secret_key=jwt_secret,
         wallet_session_ttl_minutes=ttl_minutes,
-        bsc_rpc_url=os.getenv("BSC_RPC_URL", "https://bsc-dataseed.binance.org/").strip(),
+        bsc_rpc_url=bsc_rpc_url,
         bsc_fallback_rpc_urls=fallbacks,
         bsc_chain_id=_parse_int("BSC_CHAIN_ID", 56),
-        usdt_contract_address=os.getenv(
-            "USDT_CONTRACT_ADDRESS",
-            "0x55d398326f99059ff775485246999027b3197955",
-        ).strip(),
+        usdt_contract_address=usdt_contract,
         erc20_transfer_gas_limit=_parse_int("ERC20_TRANSFER_GAS_LIMIT", 65000),
         gas_price_buffer_multiplier=_parse_decimal("GAS_PRICE_BUFFER_MULTIPLIER", "1.25"),
         tx_receipt_timeout_seconds=_parse_int("TX_RECEIPT_TIMEOUT_SECONDS", 45),
         min_reward_usd=_parse_decimal("MIN_REWARD_USD", "0.01"),
         max_reward_usd=_parse_decimal("MAX_REWARD_USD", "10000.00"),
-        bscscan_base_url=os.getenv("BSCSCAN_BASE_URL", "https://bscscan.com").strip().rstrip("/"),
-        log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper(),
+        bscscan_base_url=(os.getenv("BSCSCAN_BASE_URL", "").strip() or "https://bscscan.com").rstrip("/"),
+        log_level=(os.getenv("LOG_LEVEL", "").strip() or "INFO").upper(),
     )

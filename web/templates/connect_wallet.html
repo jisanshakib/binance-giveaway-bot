@@ -467,7 +467,13 @@
         state.session = data;
         el("tgAdminLabel").textContent = data.username ? `@${data.username} (${data.telegram_admin_id})` : `ID ${data.telegram_admin_id}`;
         el("btnInjected").disabled = false;
-        el("btnWalletConnect").disabled = false;
+        if (CONFIG.walletConnectProjectId) {
+          el("btnWalletConnect").disabled = false;
+        } else {
+          // Gracefully hide optional WalletConnect v2 button when no Project ID is configured;
+          // direct Binance Web3 Wallet / MetaMask / Trust Wallet browser connect works out-of-the-box
+          el("btnWalletConnect").classList.add("hidden");
+        }
         startCountdown(data.expires_at_unix);
         generateFreshAgentWallet();
       } catch (err) {

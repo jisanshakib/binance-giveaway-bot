@@ -193,7 +193,7 @@ def create_fastapi_app(
     # Binance Agent Wallet Connect HTML Bridge
     # ------------------------------------------------------------------
     @app.get("/connect-wallet", response_class=HTMLResponse)
-    async def connect_wallet_page(token: str = Query(default="")) -> HTMLResponse:
+    async def connect_wallet_page(request: Request, token: str = Query(default="")) -> HTMLResponse:
         if not TEMPLATE_PATH.exists():
             raise HTTPException(status_code=500, detail="Wallet connect template missing.")
         html = TEMPLATE_PATH.read_text(encoding="utf-8")
