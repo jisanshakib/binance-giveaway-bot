@@ -38,6 +38,7 @@ BTN_OWNER_ADD_ADMIN = "➕ নতুন অ্যাডমিন যোগ ক�
 BTN_CREATE_CHECK_CHANNELS = "✅ বট অ্যাডমিন স্ট্যাটাস চেক করুন"
 BTN_CREATE_NEXT_MODE = "➡️ পরবর্তী ধাপে যান (মোড নির্বাচন)"
 BTN_CREATE_CLEAR_CHANNELS = "🗑 সব চ্যানেল মুছুন"
+BTN_CREATE_SKIP_CHANNELS = "⏭️ চ্যানেল ছাড়াই এগিয়ে যান"
 BTN_MODE_FCFS = "⚡ FCFS"
 BTN_MODE_PRIORITY = "⭐ Priority"
 BTN_PRIORITY_CLEAR = "🗑 তালিকা মুছুন"
@@ -175,9 +176,11 @@ def create_channels_reply_keyboard(*, has_channels: bool, all_verified: bool) ->
         rows.append([BTN_CREATE_CHECK_CHANNELS])
         if all_verified:
             rows.append([BTN_CREATE_NEXT_MODE])
-        rows.append([BTN_CREATE_CLEAR_CHANNELS])
+        rows.append([BTN_CREATE_CLEAR_CHANNELS, BTN_CREATE_SKIP_CHANNELS])
+    else:
+        rows.append([BTN_CREATE_SKIP_CHANNELS])
     rows.append([BTN_MAIN_MENU])
-    return _reply_kb(rows, placeholder="চ্যানেল @username বা লিংক পাঠান...")
+    return _reply_kb(rows, placeholder="চ্যানেল @username পাঠান বা চ্যানেল ছাড়াই এগিয়ে যান...")
 
 
 def create_mode_reply_keyboard() -> ReplyKeyboardMarkup:

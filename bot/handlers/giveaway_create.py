@@ -21,6 +21,7 @@ from bot.keyboards import (
     BTN_CREATE_CHECK_CHANNELS,
     BTN_CREATE_CLEAR_CHANNELS,
     BTN_CREATE_NEXT_MODE,
+    BTN_CREATE_SKIP_CHANNELS,
     BTN_MODE_FCFS,
     BTN_MODE_PRIORITY,
     BTN_PRELAUNCH_CHECK,
@@ -60,15 +61,16 @@ def _get_admin_launch_lock(admin_id: int) -> asyncio.Lock:
 
 def _format_channels_step_text(channels: list[dict[str, Any]], check_summary: str | None = None) -> str:
     lines = [
-        "📢 <b>ধাপ ২/৬ — আবশ্যক চ্যানেল ও বট অ্যাডমিন যাচাই</b>",
+        "📢 <b>ধাপ ২/৬ — আবশ্যক চ্যানেল (ঐচ্ছিক)</b>",
         "",
-        "ক্লেইম করার আগে ইউজারদের যে চ্যানেলগুলোতে জয়েন করতে হবে তা পাঠান।",
+        "ক্লেইম করার আগে ইউজারদের কোনো চ্যানেলে জয়েন করাতে চাইলে তা পাঠান।",
         "<b>সাপোর্টেড ফরম্যাট (প্রতি লাইনে একটি বা একাধিক মেসেজে):</b>",
         "• <code>@channel_username</code>",
         "• <code>https://t.me/channel_username</code>",
         "• প্রাইভেট চ্যানেল: <code>-1001234567890 | https://t.me/+InviteLink</code>",
         "",
-        "<i>প্রতিটি চ্যানেলে এই বটকে অবশ্যই Admin হিসেবে যোগ করে রাখুন!</i>",
+        "<i>চ্যানেল যোগ করলে প্রতিটি চ্যানেলে এই বটকে Admin হিসেবে যোগ করুন।</i>",
+        "<i>কোনো চ্যানেল ছাড়াই গিভঅ্যাওয়ে তৈরি করতে নিচের <b>⏭️ চ্যানেল ছাড়াই এগিয়ে যান</b> বাটনে ট্যাপ করুন।</i>",
     ]
     if channels:
         lines.append("")
@@ -114,12 +116,17 @@ def _format_prelaunch_summary(data: dict[str, Any], wallet_address: str) -> str:
     total_required = reward * slots
     channels = data.get("channels", [])
     mode_label = "⚡ FCFS" if mode == "FCFS" else f"⭐ Priority ({slots} জন অনুমোদিত ইউজার)"
+    channel_line = (
+        f"{len(channels)}টি (১০০% বট অ্যাডমিন যাচাইকৃত ✅)"
+        if channels
+        else "নেই (চ্যানেল জয়েন ছাড়াই সরাসরি ক্লেইম)"
+    )
 
     return (
         f"🧾 <b>ধাপ ৫/৬ — লঞ্চের আগে চূড়ান্ত সারসংক্ষেপ</b>\n\n"
         f"🏷 <b>শিরোনাম:</b> {escape(data.get('title', 'USDT গিভঅ্যাওয়ে'))}\n"
         f"⚙️ <b>মোড:</b> {mode_label}\n"
-        f"📢 <b>আবশ্যক চ্যানেল:</b> {len(channels)}টি (১০০% বট অ্যাডমিন যাচাইকৃত ✅)\n"
+        f"📢 <b>আবশ্যক চ্যানেল:</b> {channel_line}\n"
         f"👥 <b>মোট স্লট:</b> {slots}\n"
         f"💵 <b>প্রতি ইউজার রিওয়ার্ড:</b> {format_usd(reward)}\n"
         f"💰 <b>মোট প্রয়োজনীয় USDT:</b> <b>{format_usd(total_required)}</b>\n"
@@ -246,14 +253,33 @@ async def msg_check_bot_admin_status(
 
 @router.message(
     GiveawayCreateStates.waiting_channels,
+    F.text.func(lambda t: normalize_menu_text(t) == normalize_menu_text(BTN_CREATE_SKIP_CHANNELS)),
+)
+async def msg_skip_channels(message: Message, state: FSMContext) -> None:
+    """Skip required channels completely (required_channels = []) and proceed to Mode Selection."""
+    await state.update_data(channels=[], all_channels_verified=True)
+    await state.set_state(GiveawayCreateStates.waiting_mode)
+    await message.answer(
+        "⏭️ <b>কোনো চ্যানেল ছাড়াই এগিয়ে যাওয়া হয়েছে।</b>\n\n"
+        "⚙️ <b>ধাপ ৩/৬ — গিভঅ্যাওয়ে মোড নির্বাচন করুন</b>\n\n"
+        "• <b>⚡ FCFS (আগে আসলে আগে পাবেন):</b> স্লট থাকা পর্যন্ত যে কেউ সরাসরি ক্লেইম করতে পারবে।\n"
+        "• <b>⭐ Priority (নির্বাচিত তালিকা):</b> শুধুমাত্র আপনার দেওয়া নির্দিষ্ট টেলিগ্রাম <code>@username</code> গুলোই ক্লেইম করতে পারবে।",
+        parse_mode="HTML",
+        reply_markup=create_mode_reply_keyboard(),
+    )
+
+
+@router.message(
+    GiveawayCreateStates.waiting_channels,
     F.text.func(lambda t: normalize_menu_text(t) == normalize_menu_text(BTN_CREATE_NEXT_MODE)),
 )
 async def msg_proceed_to_mode(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     channels = data.get("channels", [])
-    if not channels or not data.get("all_channels_verified") or not all(c.get("bot_is_admin") for c in channels):
+    if channels and (not data.get("all_channels_verified") or not all(c.get("bot_is_admin") for c in channels)):
         await message.answer(
-            "⛔ আগে সব চ্যানেলে বটের অ্যাডমিন স্ট্যাটাস ১০০% ভেরিফাই করুন!",
+            "⛔ আগে সব চ্যানেলে বটের অ্যাডমিন স্ট্যাটাস ১০০% ভেরিফাই করুন অথবা <b>⏭️ চ্যানেল ছাড়াই এগিয়ে যান</b> ট্যাপ করুন!",
+            parse_mode="HTML",
             reply_markup=create_channels_reply_keyboard(has_channels=bool(channels), all_verified=False),
         )
         return
@@ -261,7 +287,7 @@ async def msg_proceed_to_mode(message: Message, state: FSMContext) -> None:
     await state.set_state(GiveawayCreateStates.waiting_mode)
     await message.answer(
         "⚙️ <b>ধাপ ৩/৬ — গিভঅ্যাওয়ে মোড নির্বাচন করুন</b>\n\n"
-        "• <b>⚡ FCFS (আগে আসলে আগে পাবেন):</b> আবশ্যক চ্যানেলে জয়েন করা যে কেউ স্লট থাকা পর্যন্ত ক্লেইম করতে পারবে।\n"
+        "• <b>⚡ FCFS (আগে আসলে আগে পাবেন):</b> স্লট থাকা পর্যন্ত যে কেউ (আবশ্যক চ্যানেল থাকলে জয়েন করে) ক্লেইম করতে পারবে।\n"
         "• <b>⭐ Priority (নির্বাচিত তালিকা):</b> শুধুমাত্র আপনার দেওয়া নির্দিষ্ট টেলিগ্রাম <code>@username</code> গুলোই ক্লেইম করতে পারবে।",
         parse_mode="HTML",
         reply_markup=create_mode_reply_keyboard(),

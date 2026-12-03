@@ -163,12 +163,15 @@ def format_giveaway_control_card(analytics: GiveawayAnalytics, bot_username: str
     status_str = status_badges.get(gw.status, gw.status)
     mode_str = "⚡ FCFS" if gw.mode == "FCFS" else "⭐ Priority"
 
+    channels_count = len(gw.required_channels or [])
+    channels_display = f"{channels_count} টি" if channels_count > 0 else "নেই (সরাসরি ক্লেইম)"
+
     lines = [
         f"📊 <b>গিভঅ্যাওয়ে কন্ট্রোল — #{gw.id}</b>",
         f"🏷 <b>নাম:</b> {escape(gw.title)}",
         f"📌 <b>স্ট্যাটাস:</b> {status_str} | <b>মোড:</b> {mode_str}",
         f"💵 <b>রিওয়ার্ড:</b> {format_usd(gw.reward_amount_usd)} / জন (মোট: {format_usd(gw.total_budget_usd)})",
-        f"📢 <b>প্রয়োজনীয় চ্যানেল:</b> {len(gw.required_channels or [])} টি",
+        f"📢 <b>প্রয়োজনীয় চ্যানেল:</b> {channels_display}",
         "",
         "📈 <b>লাইভ স্লট স্ট্যাটাস:</b>",
         f"• <b>মোট স্লট:</b> {gw.total_slots}",

@@ -92,6 +92,11 @@ def _format_join_channels_message(gw: Giveaway) -> str:
     return "\n".join(lines)
 
 
+def _has_required_channels(gw: Giveaway) -> bool:
+    """Return True only when the giveaway has at least one configured required channel."""
+    return any(ch.get("chat_id") is not None for ch in (gw.required_channels or []))
+
+
 async def check_user_joined_all_channels(
     bot: Bot,
     gw: Giveaway,
@@ -100,7 +105,10 @@ async def check_user_joined_all_channels(
     cache: BotCache | None = None,
     use_cache: bool = True,
 ) -> tuple[bool, list[str]]:
-    """Verify membership across 100% of required channels concurrently (short-TTL cache for positive joins only)."""
+    """Verify membership across 100% of required channels concurrently (bypassed when no channels are configured)."""
+    if not _has_required_channels(gw):
+        return True, []
+
     cache_key = cache.channel_verify_key(gw.id, user_id) if cache is not None else None
     if use_cache and cache is not None and cache_key is not None:
         cached = cache.get(cache_key)
@@ -139,8 +147,13 @@ async def check_user_joined_all_channels(
 def _format_reward_claim_page(gw: Giveaway) -> str:
     amount_str = format_usd(gw.reward_amount_usd)
     mode_tag = "⚡ FCFS" if gw.mode == "FCFS" else "⭐ Priority এক্সক্লুসিভ"
+    heading = (
+        "🎉 <b>ভেরিফিকেশন সফল হয়েছে!</b>"
+        if _has_required_channels(gw)
+        else "🎁 <b>গিভঅ্যাওয়ে ক্লেইম করতে প্রস্তুত!</b>"
+    )
     return (
-        f"🎉 <b>ভেরিফিকেশন সফল হয়েছে!</b>\n\n"
+        f"{heading}\n\n"
         f"🏷 <b>গিভঅ্যাওয়ে:</b> {escape(gw.title)}\n"
         f"⚙️ <b>মোড:</b> {mode_tag}\n"
         f"💵 <b>আপনার রিওয়ার্ড:</b> <b>{amount_str}</b> (BEP20 USDT)\n"
@@ -210,17 +223,18 @@ async def open_giveaway_for_user(
         )
         return
 
-    joined_all, _ = await check_user_joined_all_channels(bot, gw, user.id, cache=repo.cache, use_cache=True)
-    if not joined_all:
-        await state.set_state(UserClaimStates.waiting_channel_verify)
-        await state.update_data(claim_giveaway_id=gw.id)
-        await message.answer(
-            _format_join_channels_message(gw),
-            parse_mode="HTML",
-            disable_web_page_preview=True,
-            reply_markup=user_verify_channels_reply_keyboard(),
-        )
-        return
+    if _has_required_channels(gw):
+        joined_all, _ = await check_user_joined_all_channels(bot, gw, user.id, cache=repo.cache, use_cache=True)
+        if not joined_all:
+            await state.set_state(UserClaimStates.waiting_channel_verify)
+            await state.update_data(claim_giveaway_id=gw.id)
+            await message.answer(
+                _format_join_channels_message(gw),
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+                reply_markup=user_verify_channels_reply_keyboard(),
+            )
+            return
 
     await state.set_state(UserClaimStates.ready_to_claim)
     await state.update_data(claim_giveaway_id=gw.id)
@@ -316,16 +330,17 @@ async def msg_start_claim(
         await message.answer(_eligibility_alert_bn(elig), reply_markup=home_kb)
         return
 
-    joined_all, _ = await check_user_joined_all_channels(bot, gw, user.id, cache=repo.cache, use_cache=True)
-    if not joined_all:
-        await state.set_state(UserClaimStates.waiting_channel_verify)
-        await message.answer(
-            _format_join_channels_message(gw),
-            parse_mode="HTML",
-            disable_web_page_preview=True,
-            reply_markup=user_verify_channels_reply_keyboard(),
-        )
-        return
+    if _has_required_channels(gw):
+        joined_all, _ = await check_user_joined_all_channels(bot, gw, user.id, cache=repo.cache, use_cache=True)
+        if not joined_all:
+            await state.set_state(UserClaimStates.waiting_channel_verify)
+            await message.answer(
+                _format_join_channels_message(gw),
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+                reply_markup=user_verify_channels_reply_keyboard(),
+            )
+            return
 
     await state.set_state(UserClaimStates.waiting_wallet_address)
     await state.update_data(claim_giveaway_id=gw.id)
@@ -400,16 +415,17 @@ async def msg_receive_bep20_wallet(
         await message.answer("❌ গিভঅ্যাওয়ে পাওয়া যায়নি।", reply_markup=home_kb)
         return
 
-    joined_all, _ = await check_user_joined_all_channels(bot, gw_check, user.id, cache=repo.cache, use_cache=False)
-    if not joined_all:
-        await state.set_state(UserClaimStates.waiting_channel_verify)
-        await message.answer(
-            _format_join_channels_message(gw_check),
-            parse_mode="HTML",
-            disable_web_page_preview=True,
-            reply_markup=user_verify_channels_reply_keyboard(),
-        )
-        return
+    if _has_required_channels(gw_check):
+        joined_all, _ = await check_user_joined_all_channels(bot, gw_check, user.id, cache=repo.cache, use_cache=False)
+        if not joined_all:
+            await state.set_state(UserClaimStates.waiting_channel_verify)
+            await message.answer(
+                _format_join_channels_message(gw_check),
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+                reply_markup=user_verify_channels_reply_keyboard(),
+            )
+            return
 
     reserve = await repo.reserve_claim_slot(
         giveaway_id=int(gw_id),
